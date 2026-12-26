@@ -1,5 +1,5 @@
 // Service worker «Кнопка»: network-first с откатом на кэш.
-const CACHE = 'knopka-v2';
+const CACHE = 'knopka-v3';
 const TIMEOUT_MS = 4000;
 const ASSETS = [
   './',

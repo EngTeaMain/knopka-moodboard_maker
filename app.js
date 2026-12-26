@@ -895,6 +895,15 @@
       e.preventDefault();
       e.stopPropagation();
       selectPoolCard(card.dataset.poolId);
+      return;
+    }
+    if (e.key === 'Delete' || e.key === 'Backspace') {
+      e.preventDefault();
+      e.stopPropagation();
+      deletePoolBlock(card.dataset.poolId, { confirm: false }).catch(err => {
+        console.warn('Кнопка: не удалось удалить блок', err);
+        toast('Не удалось удалить блок');
+      });
     }
   }
   function poolHit(x, y, margin = 14) {
@@ -1276,6 +1285,7 @@
     S.board = S.boards.find(b => b.id === curId) || S.boards[0] || makeBoard('Моя доска');
     if (!S.boards.length) S.boards.push(S.board);
     rebuildViews(S.board);
+    if (els.title) els.title.value = S.board.name || '';
     cancelLongPress();
     finishPoolDrag(true);
     closeFan(false);
@@ -2338,17 +2348,34 @@
       try { els.confirmCancel.focus({ preventScroll: true }); } catch (_) {}
     });
   }
+  function closeTransientDialogs() {
+    for (const d of [els.linkDialog, els.confirmDialog]) {
+      if (!d || !d.open) continue;
+      try { d.close('cancel'); } catch (_) {
+        d.removeAttribute('open');
+        d.dispatchEvent(new Event('close'));
+      }
+    }
+  }
 
   // ---------- Название доски ----------
+  function onTitleFocus() {
+    S.titleUndoBase = S.board ? snapshot() : null;
+  }
   function onTitleInput() {
+    if (!S.board) return;
     S.board.name = els.title.value.slice(0, 60);
     touchBoard(S.board);
     scheduleSave();
   }
   function onTitleBlur() {
+    const base = S.titleUndoBase;
+    S.titleUndoBase = null;
+    if (!S.board) return;
     const v = els.title.value.replace(/\s+/g, ' ').trim().slice(0, 60);
     if (els.title.value !== v) els.title.value = v;
     if (S.board.name !== v) { S.board.name = v; touchBoard(S.board); scheduleSave(); }
+    if (base) pushUndo(base);
   }
 
   // ---------- Клавиатура ----------
@@ -2582,7 +2609,6 @@
       return;
     }
     const toPool = S.view === 'home' || !S.board;
-    const before = snapshot();
     const base = center || nextSpawn(0.6);
     const items = [];
     let failed = 0;
@@ -2604,6 +2630,7 @@
       }
     }
     if (!items.length) return;
+    const before = snapshot();
     if (toPool) {
       const added = addPoolBlocks(items, before);
       if (added.length) toast(added.length > 1
@@ -2689,7 +2716,6 @@
     const html = payload.html || '', text = payload.text || '', uri = payload.uri || '';
     if (!html && !text && !uri) return [];
     const parsed = parseHtmlFragment(html);
-    const before = snapshot();
     const items = [];
     let linkUsed = false;
     const imgUrls = parsed.imgs.slice(0, 4);
@@ -2747,6 +2773,7 @@
       if (imgUrls.length) toast('Не удалось загрузить картинку: сайт запрещает загрузку. Сохраните её или перетащите файлом.');
       return [];
     }
+    const before = snapshot();
     if (S.view === 'home' || !S.board) {
       const added = addPoolBlocks(items, before);
       if (added.length) toast(added.length > 1
@@ -3242,10 +3269,8 @@
   async function showHomeView() {
     const fromBoard = S.view === 'board';
     if (S.editing) finishEdit({ cancel: false });
-    cancelLongPress();
-    finishPoolDrag(true);
-    cancelHomeDrag();
-    closeFan(false);
+    resetTransientInput();
+    closeTransientDialogs();
     closeExportMenu(false);
     closeRenameDialog();
     S.view = 'home';
@@ -3265,6 +3290,7 @@
   }
   async function openBoardNow(id, opts = {}) {
     if (S.editing) finishEdit({ cancel: false });
+    closeTransientDialogs();
     const target = S.boards.find(b => b.id === id);
     if (!target) return false;
     // сначала показываем вид доски: заголовок (board-only) должен быть видим для фокуса
@@ -3329,15 +3355,21 @@
   }
 
   async function createNewBoard() {
-    if (S.editing) finishEdit({ cancel: false });
-    try { await flushSave(); } catch (_) {}
-    const nb = makeBoard('Новая доска');
-    S.boards.push(nb);
-    S.dirtyBoards.add(nb.id);
-    S.pendingFocusTitle = true;
-    try { await flushSave(); } catch (_) {}
-    await openBoardRoute(nb.id);
-    return nb;
+    if (S.creatingBoard) return null;
+    S.creatingBoard = true;
+    try {
+      if (S.editing) finishEdit({ cancel: false });
+      try { await flushSave(); } catch (_) {}
+      const nb = makeBoard('Новая доска');
+      S.boards.push(nb);
+      S.dirtyBoards.add(nb.id);
+      S.pendingFocusTitle = true;
+      try { await flushSave(); } catch (_) {}
+      await openBoardRoute(nb.id);
+      return nb;
+    } finally {
+      S.creatingBoard = false;
+    }
   }
 
   async function deleteBoard(id) {
@@ -3365,7 +3397,8 @@
     }
     if (S.view === 'board') {
       if (wasCurrent && S.board) {
-        try { history.replaceState(null, '', location.pathname + location.search + boardHash(S.board.id)); } catch (_) {}
+        try { history.replaceState(null, '', location.pathname + location.search + boardHash(S.board.id)); }
+        catch (_) { try { location.hash = boardHash(S.board.id); } catch (__) {} }
         await openBoardNow(S.board.id);
       } else {
         refreshTagsDOM();
@@ -4165,6 +4198,7 @@
   // ---------- Привязка событий ----------
   function bindEvents() {
     // Заголовок доски
+    els.title.addEventListener('focus', onTitleFocus);
     els.title.addEventListener('input', onTitleInput);
     els.title.addEventListener('blur', onTitleBlur);
 
