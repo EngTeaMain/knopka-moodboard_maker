@@ -1,0 +1,89 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="Кнопка">
+  <defs>
+    <linearGradient id="tileEdge" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#C7C1B6"/>
+      <stop offset=".5" stop-color="#BEB8AC"/>
+      <stop offset="1" stop-color="#A9A296"/>
+    </linearGradient>
+    <linearGradient id="tileTop" x1=".2" y1="0" x2=".8" y2="1">
+      <stop offset="0" stop-color="#F5F2EC"/>
+      <stop offset=".38" stop-color="#EBE7DF"/>
+      <stop offset=".72" stop-color="#E7E3DB"/>
+      <stop offset="1" stop-color="#DCD7CD"/>
+    </linearGradient>
+    <linearGradient id="tileRim" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity=".85"/>
+      <stop offset=".45" stop-color="#FFFFFF" stop-opacity=".18"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="recess" x1=".1" y1="0" x2=".9" y2="1">
+      <stop offset="0" stop-color="#C6C0B5"/>
+      <stop offset=".45" stop-color="#D2CCC1"/>
+      <stop offset="1" stop-color="#DDD8CE"/>
+    </linearGradient>
+    <linearGradient id="recessBevel" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#8F887D" stop-opacity=".8"/>
+      <stop offset=".45" stop-color="#B0A99D" stop-opacity=".25"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity=".9"/>
+    </linearGradient>
+    <linearGradient id="island" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#F3F0EA"/>
+      <stop offset=".5" stop-color="#E9E5DD"/>
+      <stop offset="1" stop-color="#DBD6CC"/>
+    </linearGradient>
+    <linearGradient id="islandRim" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity=".9"/>
+      <stop offset=".5" stop-color="#FFFFFF" stop-opacity=".1"/>
+      <stop offset="1" stop-color="#9E978B" stop-opacity=".6"/>
+    </linearGradient>
+    <radialGradient id="capShadow" gradientUnits="userSpaceOnUse" cx="256" cy="271" r="124">
+      <stop offset="0" stop-color="#1C1611" stop-opacity=".44"/>
+      <stop offset=".58" stop-color="#1C1611" stop-opacity=".34"/>
+      <stop offset="1" stop-color="#1C1611" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="capSide" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#B5361B"/>
+      <stop offset=".6" stop-color="#B5361B"/>
+      <stop offset="1" stop-color="#982C15"/>
+    </linearGradient>
+    <radialGradient id="capTop" cx=".364" cy=".298" r=".92">
+      <stop offset="0" stop-color="#FF8B6E"/>
+      <stop offset=".34" stop-color="#FF6C4A"/>
+      <stop offset=".7" stop-color="#FF5A36"/>
+      <stop offset="1" stop-color="#F0502C"/>
+    </radialGradient>
+    <linearGradient id="capRim" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#FFD2C6" stop-opacity=".85"/>
+      <stop offset=".45" stop-color="#FF8B6E" stop-opacity=".15"/>
+      <stop offset="1" stop-color="#B5361B" stop-opacity=".55"/>
+    </linearGradient>
+  </defs>
+
+  <!-- molded composite tile: barrel edge + top face -->
+  <rect x="24" y="34" width="464" height="456" rx="108" fill="url(#tileEdge)"/>
+  <rect x="24" y="22" width="464" height="460" rx="106" fill="url(#tileTop)"/>
+  <rect x="26" y="24" width="460" height="456" rx="104" fill="none" stroke="#C4BEB3" stroke-opacity=".55" stroke-width="2"/>
+  <rect x="30" y="28" width="452" height="448" rx="100" fill="none" stroke="url(#tileRim)" stroke-width="4"/>
+
+  <!-- concentric recessed groove -->
+  <circle cx="256" cy="250" r="174" fill="url(#recess)"/>
+  <circle cx="256" cy="250" r="171.5" fill="none" stroke="url(#recessBevel)" stroke-width="5"/>
+  <circle cx="256" cy="250" r="160" fill="none" stroke="#B5AEA2" stroke-opacity=".28" stroke-width="2"/>
+
+  <!-- raised inner island, concentric with the groove -->
+  <circle cx="256" cy="250" r="136" fill="url(#island)"/>
+  <circle cx="256" cy="250" r="135" fill="none" stroke="url(#islandRim)" stroke-width="3"/>
+  <circle cx="256" cy="250" r="123" fill="none" stroke="#C9C3B8" stroke-opacity=".35" stroke-width="2"/>
+
+  <!-- accented push cap: soft shadow, dark barrel, lit top -->
+  <circle cx="256" cy="271" r="124" fill="url(#capShadow)"/>
+  <circle cx="256" cy="257" r="100" fill="url(#capSide)"/>
+  <circle cx="256" cy="257" r="100" fill="none" stroke="#8E2913" stroke-opacity=".45" stroke-width="2"/>
+  <circle cx="256" cy="247" r="99" fill="url(#capTop)"/>
+  <circle cx="256" cy="247" r="98" fill="none" stroke="url(#capRim)" stroke-width="2.5"/>
+
+  <!-- gloss arc + specular -->
+  <path d="M 181.7 212.3 A 82 82 0 0 1 277.2 167.8" fill="none" stroke="#FF8B6E" stroke-width="12" stroke-linecap="round" opacity=".9"/>
+  <path d="M 197 205.7 A 72 72 0 0 1 237.4 177.4" fill="none" stroke="#FFE0D7" stroke-width="4" stroke-linecap="round" opacity=".75"/>
+  <ellipse cx="206" cy="179" rx="11" ry="6" transform="rotate(-40 206 179)" fill="#FFFFFF" opacity=".45"/>
+</svg>

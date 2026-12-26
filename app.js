@@ -1,0 +1,3223 @@
+/* Кнопка — мудборд. Один файл, без сборки и зависимостей. */
+(() => {
+  'use strict';
+
+  // ---------- Утилиты ----------
+  const $ = (sel, root = document) => root.querySelector(sel);
+  const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
+  const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+  const round1 = v => Math.round(v * 10) / 10;
+  const clone = v => JSON.parse(JSON.stringify(v));
+  const modKey = e => e.ctrlKey || e.metaKey;
+
+  function rand(n = 6) {
+    const a = new Uint8Array(n);
+    if (window.crypto && crypto.getRandomValues) crypto.getRandomValues(a);
+    else for (let i = 0; i < n; i++) a[i] = Math.floor(Math.random() * 256);
+    let s = '';
+    for (const b of a) s += (b % 36).toString(36);
+    return s;
+  }
+  const uid = prefix => prefix + '_' + Date.now().toString(36) + rand(5);
+
+  function icon(name, cls = 'ic') {
+    return `<svg class="${cls}" aria-hidden="true"><use href="#i-${name}"/></svg>`;
+  }
+  function plural(n, forms) {
+    const n10 = n % 10, n100 = n % 100;
+    if (n10 === 1 && n100 !== 11) return forms[0];
+    if (n10 >= 2 && n10 <= 4 && (n100 < 10 || n100 >= 20)) return forms[1];
+    return forms[2];
+  }
+  const pluralText = (n, forms) => n + ' ' + plural(n, forms);
+  function formatBytes(b) {
+    if (!Number.isFinite(b) || b <= 0) return '0 Б';
+    if (b < 1024) return Math.round(b) + ' Б';
+    if (b < 1048576) return Math.round(b / 1024) + ' КБ';
+    return (b / 1048576).toFixed(b < 10485760 ? 1 : 0).replace('.', ',') + ' МБ';
+  }
+  function normRot(r) {
+    r = ((r + 180) % 360 + 360) % 360 - 180;
+    return Math.abs(r + 180) < 0.001 ? 180 : r;
+  }
+  function safeFileName(s) {
+    return (String(s || '').replace(/[\\/:*?"<>|\u0000-\u001f]/g, ' ').replace(/\s+/g, ' ').trim() || 'доска').slice(0, 60);
+  }
+
+  // ---------- Константы ----------
+  const PAPER = { sand: '#f6d78f', coral: '#f3b7a4', sage: '#c8dfc0', sky: '#bcd8e8', lilac: '#d9c8ea' };
+  const PAPER_NAMES = { sand: 'Песок', coral: 'Коралл', sage: 'Шалфей', sky: 'Небо', lilac: 'Сирень' };
+  const NOTE_SIZES = { s: 15, m: 18, l: 23 };
+  const NOTE_SIZE_NAMES = { s: 'Мелкий', m: 'Средний', l: 'Крупный' };
+  const TEXT_SIZES = { s: 18, m: 24, l: 34, xl: 48 };
+  const TEXT_SIZE_NAMES = { s: 'Мелкий', m: 'Средний', l: 'Крупный', xl: 'Очень крупный' };
+  const FONTS = { sans: 'Гротеск', serif: 'Антиква', mono: 'Моно' };
+  const TEXT_COLORS = { ink: 'Чернила', accent: 'Акцент', blue: 'Синий', teal: 'Бирюза', plum: 'Слива' };
+  const TEXT_COLOR_VAR = { ink: '--t-ink', accent: '--t-accent', blue: '--t-blue', teal: '--t-teal', plum: '--t-plum' };
+  const LINK_TONES = { chalk: 'Светлая', graphite: 'Графит', coral: 'Коралл' };
+  const LINK_BADGE = { chalk: '#e2502f', graphite: '#a86812', coral: '#96452f' };
+  const LINK_PALETTE = []; // заполняется ниже для экспорта
+  const BEZELS = { thin: 'Тонкая', thick: 'Широкая', inset: 'Утопленная', none: 'Без оправы' };
+  const BGS = { dots: 'Точки', grid: 'Сетка', marks: 'Метки', plain: 'Пусто' };
+  const SWATCH_PRESETS = ['#ff5a36', '#f2a93b', '#9fbf5a', '#3fa89a', '#4a9fd8', '#9a63d8', '#e56b8a', '#2b2d30'];
+  const SWATCH_NAMES = ['Коралловый', 'Янтарный', 'Шалфейный', 'Бирюзовый', 'Небесный', 'Сиреневый', 'Розовый', 'Графит'];
+  const MIN = {
+    image: [80, 60], note: [150, 100], text: [90, 22], link: [230, 88], swatch: [86, 108], file: [190, 78],
+  };
+  const EDITABLE = new Set(['note', 'text', 'link', 'swatch']);
+  const IMAGE_MIME = /^image\/(png|jpe?g|webp|avif|bmp|ico|x-icon)$/i;
+  const MAX_IMAGE_SIDE = 2560;
+  const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+  const DB_NAME = 'knopka-db';
+  const DB_VER = 1;
+  const UNDO_LIMIT = 80;
+  const ZOOM_MIN = 0.15, ZOOM_MAX = 3.5;
+  const PAD_NOTE = 50; // 26px сверху + 24px снизу у .note-paper
+
+  // ---------- DOM ----------
+  const els = {
+    root: document.documentElement,
+    board: $('#board'), world: $('#world'), marquee: $('#marquee'), empty: $('#empty'), dropVeil: $('#drop-veil'),
+    title: $('#board-title'), shelfBtn: $('#shelf-btn'), undoBtn: $('#undo-btn'), redoBtn: $('#redo-btn'),
+    exportBtn: $('#export-btn'), exportMenu: $('#export-menu'), themeToggle: $('#theme-toggle'),
+    rail: $('#rail'), inspector: $('#inspector'),
+    status: $('#status'), statusText: $('#status-text'), countText: $('#count-text'),
+    zoomOut: $('#zoom-out'), zoomIn: $('#zoom-in'), zoomVal: $('#zoom-val'), zoomFit: $('#zoom-fit'),
+    scrim: $('#scrim'), shelf: $('#shelf'), shelfClose: $('#shelf-close'), newBoard: $('#new-board'), shelfList: $('#shelf-list'),
+    toast: $('#toast'), fileInput: $('#file-input'), importInput: $('#import-input'),
+    linkDialog: $('#link-dialog'), linkForm: $('#link-form'), linkUrl: $('#link-url'), linkTitle: $('#link-title'), linkError: $('#link-error'),
+    confirmDialog: $('#confirm-dialog'), confirmTitle: $('#confirm-title'), confirmText: $('#confirm-text'),
+    confirmOk: $('#confirm-ok'), confirmCancel: $('#confirm-cancel'),
+  };
+  const mqMobile = window.matchMedia('(max-width: 760px)');
+
+  // ---------- Состояние ----------
+  const S = {
+    board: null,
+    boards: [],
+    assets: new Map(),        // assetId -> { id, blob, type, name, w, h, url }
+    cam: { x: 0, y: 0, zoom: 1 },
+    tool: 'select',
+    selection: new Set(),
+    editing: null,            // { id, type, el, before, inputBefore, isNewEmpty }
+    undo: [],
+    redo: [],
+    gesture: null,            // активный жест указателя
+    marquee: null,
+    menuOpen: false,
+    shelfOpen: false,
+    space: false,
+    saveTimer: 0,
+    saveSeq: 0,
+    flushing: null,
+    db: null,
+    idbFailed: false,
+    toastTimer: 0,
+    colorEditBefore: null,
+    linkPoint: null,
+    swatchIdx: 0,
+    cascade: 0,
+    exporting: false,
+    lastPointerType: 'mouse',
+  };
+
+  // ---------- IndexedDB ----------
+  function openDB() {
+    return new Promise((resolve, reject) => {
+      if (!('indexedDB' in window)) return reject(new Error('IndexedDB недоступен'));
+      let req;
+      try { req = indexedDB.open(DB_NAME, DB_VER); } catch (err) { return reject(err); }
+      req.onupgradeneeded = () => {
+        const d = req.result;
+        if (!d.objectStoreNames.contains('boards')) d.createObjectStore('boards', { keyPath: 'id' });
+        if (!d.objectStoreNames.contains('assets')) d.createObjectStore('assets', { keyPath: 'id' });
+        if (!d.objectStoreNames.contains('meta')) d.createObjectStore('meta', { keyPath: 'key' });
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error || new Error('Не удалось открыть хранилище'));
+      req.onblocked = () => reject(new Error('Хранилище занято другой вкладкой'));
+    });
+  }
+  function idbReq(req) {
+    return new Promise((res, rej) => {
+      req.onsuccess = () => res(req.result);
+      req.onerror = () => rej(req.error || new Error('Ошибка хранилища'));
+    });
+  }
+  function idbGetAll(store) {
+    return idbReq(S.db.transaction(store, 'readonly').objectStore(store).getAll());
+  }
+  function idbGet(store, key) {
+    return idbReq(S.db.transaction(store, 'readonly').objectStore(store).get(key));
+  }
+  function idbPut(store, value) {
+    return new Promise((res, rej) => {
+      if (!S.db) return rej(new Error('Хранилище недоступно'));
+      let tx;
+      try { tx = S.db.transaction(store, 'readwrite'); } catch (err) { return rej(err); }
+      tx.oncomplete = () => res();
+      tx.onerror = () => rej(tx.error || new Error('Не удалось сохранить'));
+      tx.onabort = () => rej(tx.error || new Error('Сохранение прервано'));
+      try { tx.objectStore(store).put(value); } catch (err) { try { tx.abort(); } catch (_) {} rej(err); }
+    });
+  }
+  function idbDelete(store, key) {
+    return new Promise((res, rej) => {
+      if (!S.db) return rej(new Error('Хранилище недоступно'));
+      let tx;
+      try { tx = S.db.transaction(store, 'readwrite'); } catch (err) { return rej(err); }
+      tx.oncomplete = () => res();
+      tx.onerror = () => rej(tx.error || new Error('Не удалось удалить'));
+      tx.onabort = () => rej(tx.error || new Error('Удаление прервано'));
+      try { tx.objectStore(store).delete(key); } catch (err) { try { tx.abort(); } catch (_) {} rej(err); }
+    });
+  }
+
+  // ---------- Камера и координаты ----------
+  function screenToWorld(sx, sy) {
+    return { x: (sx - S.cam.x) / S.cam.zoom, y: (sy - S.cam.y) / S.cam.zoom };
+  }
+  function viewAnchor() {
+    const mobile = mqMobile.matches;
+    return mobile
+      ? { x: window.innerWidth / 2, y: 54 + Math.max(120, window.innerHeight - 54 - 150) / 2 }
+      : { x: window.innerWidth / 2, y: 58 + Math.max(160, window.innerHeight - 58 - 96) / 2 };
+  }
+  function applyBg() {
+    els.board.dataset.bg = BGS[S.board && S.board.bg] ? S.board.bg : 'dots';
+    applyCam();
+  }
+  function applyCam() {
+    const { x, y, zoom } = S.cam;
+    els.world.style.transform = `translate(${x}px, ${y}px) scale(${zoom})`;
+    els.world.style.setProperty('--inv', String(1 / zoom));
+    els.zoomVal.textContent = Math.round(zoom * 100) + '%';
+    const bg = S.board ? S.board.bg : 'dots';
+    if (bg === 'plain' || !bg) {
+      els.board.style.backgroundSize = '';
+      els.board.style.backgroundPosition = '';
+    } else {
+      const tile = bg === 'dots' ? 24 : bg === 'grid' ? 28 : 36;
+      els.board.style.backgroundSize = `${tile * zoom}px ${tile * zoom}px`;
+      els.board.style.backgroundPosition = `${x}px ${y}px`;
+    }
+  }
+  function zoomAt(sx, sy, z) {
+    z = clamp(z, ZOOM_MIN, ZOOM_MAX);
+    if (Math.abs(z - S.cam.zoom) < 0.0005) return;
+    const w = screenToWorld(sx, sy);
+    S.cam.zoom = z;
+    S.cam.x = sx - w.x * z;
+    S.cam.y = sy - w.y * z;
+    applyCam();
+  }
+  function zoomStep(f) {
+    const a = viewAnchor();
+    zoomAt(a.x, a.y, S.cam.zoom * f);
+  }
+
+  // ---------- Геометрия объектов ----------
+  function itemCorners(it) {
+    const hw = it.w / 2, hh = it.h / 2;
+    const r = (it.rot || 0) * Math.PI / 180, c = Math.cos(r), s = Math.sin(r);
+    const cx = it.x + hw, cy = it.y + hh;
+    return [[-hw, -hh], [hw, -hh], [hw, hh], [-hw, hh]].map(([lx, ly]) => ({ x: cx + lx * c - ly * s, y: cy + lx * s + ly * c }));
+  }
+  function itemAABB(it) {
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    for (const p of itemCorners(it)) {
+      if (p.x < minX) minX = p.x; if (p.x > maxX) maxX = p.x;
+      if (p.y < minY) minY = p.y; if (p.y > maxY) maxY = p.y;
+    }
+    return { minX, minY, maxX, maxY };
+  }
+  function bboxOfItems(items) {
+    if (!items || !items.length) return null;
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    for (const it of items) {
+      const b = itemAABB(it);
+      if (b.minX < minX) minX = b.minX; if (b.minY < minY) minY = b.minY;
+      if (b.maxX > maxX) maxX = b.maxX; if (b.maxY > maxY) maxY = b.maxY;
+    }
+    return { minX, minY, maxX, maxY, cx: (minX + maxX) / 2, cy: (minY + maxY) / 2, w: maxX - minX, h: maxY - minY };
+  }
+  function fitView() {
+    const bb = bboxOfItems(S.board.items);
+    const mobile = mqMobile.matches;
+    if (!bb) {
+      S.cam.zoom = 1;
+      S.cam.x = window.innerWidth / 2;
+      S.cam.y = window.innerHeight / 2;
+      applyCam();
+      return;
+    }
+    const padL = mobile ? 18 : 96, padR = mobile ? 18 : 110, padT = mobile ? 72 : 96, padB = mobile ? 186 : 124;
+    const availW = Math.max(60, window.innerWidth - padL - padR);
+    const availH = Math.max(60, window.innerHeight - padT - padB);
+    const z = clamp(Math.min(availW / bb.w, availH / bb.h, 1.35), ZOOM_MIN, ZOOM_MAX);
+    S.cam.zoom = z;
+    S.cam.x = padL + availW / 2 - bb.cx * z;
+    S.cam.y = padT + availH / 2 - bb.cy * z;
+    applyCam();
+  }
+  function setGeom(el, it) {
+    el.style.left = it.x + 'px';
+    el.style.top = it.y + 'px';
+    el.style.width = it.w + 'px';
+    el.style.height = it.h + 'px';
+    el.style.transform = `rotate(${it.rot || 0}deg)`;
+  }
+  const itemEl = id => els.world.querySelector('.item[data-id="' + String(id).replace(/"/g, '\\"') + '"]');
+  const itemsWithId = id => S.board.items.filter(i => i.id === id);
+  const singleSelected = () => (S.selection.size === 1 ? S.board.items.find(i => S.selection.has(i.id)) || null : null);
+
+  // ---------- Ссылки ----------
+  function normalizeUrl(raw) {
+    let s = String(raw || '').trim();
+    if (!s) return null;
+    if (s.startsWith('//')) s = 'https:' + s;
+    if (!/^[a-z][a-z0-9+.-]*:/i.test(s)) {
+      if (/^(localhost|[\w-]+(\.[\w-]+)+)(:\d+)?([/?#].*)?$/i.test(s)) s = 'https://' + s;
+      else return null;
+    }
+    let u;
+    try { u = new URL(s); } catch (_) { return null; }
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
+    if (!u.hostname) return null;
+    return u.href;
+  }
+  function hostOf(url) {
+    try { return new URL(url).hostname.replace(/^www\./i, ''); } catch (_) { return ''; }
+  }
+  function badgeLetter(title, host) {
+    const m = String(title || host || '?').trim().match(/[\p{L}\p{N}]/u);
+    return (m ? m[0] : '?').toUpperCase();
+  }
+
+  // ---------- Измерение текста ----------
+  const _mctx = document.createElement('canvas').getContext('2d');
+  function textFontCss(font, px) {
+    if (font === 'serif') return `580 ${px}px "Source Serif 4", Georgia, "Times New Roman", serif`;
+    if (font === 'mono') return `600 ${px}px ui-monospace, "Cascadia Mono", "SF Mono", Consolas, monospace`;
+    return `650 ${px}px Inter, system-ui, -apple-system, "Segoe UI", sans-serif`;
+  }
+  function measureTextWidth(text, font, px) {
+    let w = 0;
+    try { _mctx.font = textFontCss(font, px); w = _mctx.measureText(text || '').width; } catch (_) {}
+    return Number.isFinite(w) && w > 0 ? w : (text || '').length * px * 0.6;
+  }
+  function textLineHeight(it) { return (TEXT_SIZES[it.size] || 24) * 1.2; }
+
+  // ---------- Сборка DOM объектов ----------
+  function makeHandles() {
+    const h = document.createElement('div');
+    h.className = 'handles';
+    for (const k of ['nw', 'ne', 'se', 'sw']) {
+      const s = document.createElement('span');
+      s.className = 'handle ' + k;
+      s.dataset.handle = k;
+      h.appendChild(s);
+    }
+    const r = document.createElement('span');
+    r.className = 'handle rot';
+    r.dataset.handle = 'rot';
+    r.insertAdjacentHTML('beforeend', icon('rotate'));
+    h.appendChild(r);
+    return h;
+  }
+
+  function buildItem(it) {
+    const el = document.createElement('div');
+    el.className = 'item item-' + it.type;
+    el.dataset.id = it.id;
+    el.dataset.type = it.type;
+    setGeom(el, it);
+    if (it.type === 'image') {
+      el.classList.add('bezel-' + (BEZELS[it.bezel] ? it.bezel : 'thin'));
+      const ph = document.createElement('div');
+      ph.className = 'photo';
+      const a = S.assets.get(it.assetId);
+      if (a && a.url) {
+        const img = new Image();
+        img.src = a.url;
+        img.alt = '';
+        img.draggable = false;
+        img.decoding = 'async';
+        ph.appendChild(img);
+      } else {
+        const miss = document.createElement('div');
+        miss.className = 'img-missing';
+        miss.textContent = 'Картинка не найдена';
+        ph.appendChild(miss);
+      }
+      el.appendChild(ph);
+    } else if (it.type === 'note') {
+      const p = document.createElement('div');
+      p.className = 'note-paper';
+      p.style.setProperty('--tone', PAPER[it.tone] || PAPER.sand);
+      const t = document.createElement('div');
+      t.className = 'note-text size-' + (NOTE_SIZES[it.size] ? it.size : 'm');
+      t.dataset.edit = '1';
+      t.textContent = it.text || '';
+      p.appendChild(t);
+      el.appendChild(p);
+    } else if (it.type === 'text') {
+      const t = document.createElement('div');
+      t.className = 'text-body font-' + (FONTS[it.font] ? it.font : 'sans') + ' size-' + (TEXT_SIZES[it.size] ? it.size : 'm');
+      t.style.color = 'var(' + (TEXT_COLOR_VAR[it.color] || '--t-ink') + ')';
+      t.dataset.edit = '1';
+      t.textContent = it.text || '';
+      el.appendChild(t);
+    } else if (it.type === 'link') {
+      const tone = LINK_TONES[it.tone] ? it.tone : 'chalk';
+      const card = document.createElement('div');
+      card.className = 'link-card tone-' + tone;
+      const badge = document.createElement('span');
+      badge.className = 'link-badge';
+      badge.style.setProperty('--badge', LINK_BADGE[tone]);
+      const host = hostOf(it.url) || 'ссылка';
+      const title = it.title || host;
+      badge.textContent = badgeLetter(title, host);
+      const info = document.createElement('div');
+      info.className = 'link-info';
+      const hs = document.createElement('span');
+      hs.className = 'link-host';
+      hs.textContent = host;
+      const ts = document.createElement('span');
+      ts.className = 'link-title';
+      ts.dataset.edit = '1';
+      ts.textContent = title;
+      info.append(hs, ts);
+      card.append(badge, info);
+      card.insertAdjacentHTML('beforeend', icon('open', 'link-arrow'));
+      el.appendChild(card);
+    } else if (it.type === 'swatch') {
+      const card = document.createElement('div');
+      card.className = 'swatch-card';
+      const col = document.createElement('div');
+      col.className = 'swatch-color';
+      col.style.background = it.color;
+      const lab = document.createElement('div');
+      lab.className = 'swatch-label';
+      lab.dataset.edit = '1';
+      lab.textContent = it.label || it.color.toUpperCase();
+      card.append(col, lab);
+      el.appendChild(card);
+    } else if (it.type === 'file') {
+      const ext = (it.ext || 'FILE').toUpperCase().slice(0, 6);
+      const card = document.createElement('div');
+      card.className = 'file-card';
+      const extEl = document.createElement('div');
+      extEl.className = 'file-ext';
+      extEl.textContent = ext;
+      if (ext.length > 4) extEl.style.fontSize = '8.5px';
+      const info = document.createElement('div');
+      info.className = 'file-info';
+      const name = document.createElement('div');
+      name.className = 'file-name';
+      name.textContent = it.name || 'Файл';
+      const meta = document.createElement('div');
+      meta.className = 'file-meta';
+      meta.textContent = [it.size ? formatBytes(it.size) : '', ext].filter(Boolean).join(' · ');
+      info.append(name, meta);
+      card.append(extEl, info);
+      el.appendChild(card);
+    }
+    return el;
+  }
+
+  function syncSelectionUI() {
+    for (const h of $$('.handles', els.world)) h.remove();
+    for (const el of $$('.item', els.world)) {
+      const id = el.dataset.id;
+      el.classList.toggle('is-selected', S.selection.has(id));
+      el.classList.toggle('is-editing', !!S.editing && S.editing.id === id);
+    }
+    if (S.selection.size === 1 && !S.editing) {
+      const it = singleSelected();
+      const el = it && itemEl(it.id);
+      if (el) el.appendChild(makeHandles());
+    }
+  }
+
+  function renderItems() {
+    const frag = document.createDocumentFragment();
+    for (const it of S.board.items) frag.appendChild(buildItem(it));
+    els.world.replaceChildren(frag);
+    syncSelectionUI();
+    els.empty.hidden = S.board.items.length > 0;
+    updateCount();
+  }
+
+  function refreshItem(it) {
+    const old = itemEl(it.id);
+    if (!old) { renderItems(); return; }
+    const fresh = buildItem(it);
+    old.replaceWith(fresh);
+    syncSelectionUI();
+  }
+
+  function fitTextHeight(it) {
+    const box = itemEl(it.id);
+    if (!box) return;
+    const body = box.querySelector('.text-body');
+    if (!body) return;
+    body.style.height = 'auto';
+    const need = Math.max(MIN.text[1], Math.ceil(body.scrollHeight || 0));
+    body.style.height = '';
+    it.h = need;
+    box.style.height = need + 'px';
+  }
+  function fitNoteHeight(it) {
+    const box = itemEl(it.id);
+    if (!box) return;
+    const t = box.querySelector('.note-text');
+    if (!t) return;
+    const need = Math.max(MIN.note[1], Math.ceil((t.scrollHeight || 0) + PAD_NOTE)); // только растёт
+    if (need > it.h) {
+      it.h = need;
+      box.style.height = need + 'px';
+    }
+  }
+
+  function updateEmpty() {
+    els.empty.hidden = !!(S.board && S.board.items.length);
+  }
+  function updateCount() {
+    const n = S.board ? S.board.items.length : 0;
+    els.countText.textContent = pluralText(n, ['предмет', 'предмета', 'предметов']);
+  }
+  function setStatus(state) {
+    els.status.dataset.state = state;
+    els.statusText.textContent = state === 'saved' ? 'Сохранено' : state === 'saving' ? 'Сохраняем…' : 'Не сохраняется';
+    els.status.title = state === 'error' ? 'Хранилище недоступно: изменения останутся только до закрытия вкладки' : '';
+  }
+  function updateHistoryUI() {
+    els.undoBtn.disabled = S.undo.length === 0;
+    els.redoBtn.disabled = S.redo.length === 0;
+  }
+
+  // ---------- История ----------
+  function snapshot() {
+    return JSON.stringify({ bg: S.board.bg, items: S.board.items });
+  }
+  function pushUndo(prev) {
+    if (typeof prev !== 'string' || prev === snapshot()) return false;
+    S.undo.push(prev);
+    if (S.undo.length > UNDO_LIMIT) S.undo.shift();
+    S.redo.length = 0;
+    updateHistoryUI();
+    return true;
+  }
+  function restoreSnapshot(str) {
+    let d;
+    try { d = JSON.parse(str); } catch (_) { return; }
+    if (!d || !Array.isArray(d.items)) return;
+    S.board.bg = BGS[d.bg] ? d.bg : 'dots';
+    S.board.items = d.items;
+    S.selection = new Set([...S.selection].filter(id => d.items.some(i => i.id === id)));
+    S.colorEditBefore = null;
+    applyBg();
+    renderItems();
+    renderInspector();
+    updateHistoryUI();
+    scheduleSave();
+  }
+  function doUndo() {
+    if (S.editing) finishEdit({ cancel: true });
+    if (!S.undo.length) return;
+    const cur = snapshot();
+    const prev = S.undo.pop();
+    S.redo.push(cur);
+    restoreSnapshot(prev);
+  }
+  function doRedo() {
+    if (S.editing || !S.redo.length) return;
+    const cur = snapshot();
+    const next = S.redo.pop();
+    S.undo.push(cur);
+    restoreSnapshot(next);
+  }
+
+  // ---------- Выделение ----------
+  function setSelection(ids) {
+    S.selection = new Set((ids || []).filter(id => S.board.items.some(i => i.id === id)));
+    syncSelectionUI();
+    renderInspector();
+  }
+  function selectOnly(id) { setSelection([id]); }
+  function clearSelection() {
+    if (!S.selection.size) return;
+    S.selection.clear();
+    syncSelectionUI();
+    renderInspector();
+  }
+  function selectAll() {
+    if (S.editing) finishEdit({ cancel: false });
+    setSelection(S.board.items.map(i => i.id));
+  }
+  function deleteSelection() {
+    if (S.editing) finishEdit({ cancel: false });
+    if (!S.selection.size) return;
+    const prev = snapshot();
+    S.board.items = S.board.items.filter(it => !S.selection.has(it.id));
+    S.selection.clear();
+    pushUndo(prev);
+    renderItems();
+    renderInspector();
+    scheduleSave();
+  }
+  function duplicateSelection() {
+    if (S.editing) finishEdit({ cancel: false });
+    if (!S.selection.size) return;
+    const prev = snapshot();
+    const ids = [];
+    const copies = S.board.items.filter(it => S.selection.has(it.id)).map(it => {
+      const c = clone(it);
+      c.id = uid('i');
+      c.x = round1(c.x + 18);
+      c.y = round1(c.y + 18);
+      ids.push(c.id);
+      return c;
+    });
+    S.board.items.push(...copies);
+    S.selection = new Set(ids);
+    pushUndo(prev);
+    renderItems();
+    renderInspector();
+    scheduleSave();
+  }
+  function nudgeSelection(dx, dy, coalesce = false) {
+    if (!S.selection.size) return;
+    const prev = snapshot();
+    for (const it of S.board.items) {
+      if (!S.selection.has(it.id)) continue;
+      it.x = round1(it.x + dx);
+      it.y = round1(it.y + dy);
+      const el = itemEl(it.id);
+      if (el) setGeom(el, it);
+    }
+    if (!coalesce || !S.nudgeActive) pushUndo(prev);
+    S.nudgeActive = true;
+    clearTimeout(S.nudgeTimer);
+    S.nudgeTimer = setTimeout(() => { S.nudgeActive = false; }, 650);
+    scheduleSave();
+  }
+
+  // ---------- Сохранение ----------
+  function scheduleSave() {
+    S.saveSeq++;
+    if (S.idbFailed) { setStatus('error'); return; }
+    setStatus('saving');
+    clearTimeout(S.saveTimer);
+    S.saveTimer = setTimeout(() => { flushSave().catch(() => {}); }, 280);
+  }
+  async function flushSave() {
+    if (S.saveTimer) { clearTimeout(S.saveTimer); S.saveTimer = 0; }
+    if (!S.board) return;
+    if (S.idbFailed || !S.db) { setStatus('error'); return; }
+    const seq = S.saveSeq;
+    const board = S.board;
+    const data = {
+      id: board.id,
+      name: board.name || '',
+      bg: BGS[board.bg] ? board.bg : 'dots',
+      items: clone(board.items || []),
+      createdAt: board.createdAt || Date.now(),
+      updatedAt: Date.now(),
+    };
+    try {
+      await idbPut('boards', data);
+      board.updatedAt = data.updatedAt;
+      try { await idbPut('meta', { key: 'lastBoardId', value: data.id }); } catch (_) {}
+      if (seq === S.saveSeq) setStatus('saved');
+    } catch (err) {
+      console.warn('Кнопка: не удалось сохранить доску', err);
+      if (seq === S.saveSeq) setStatus('error');
+      throw err;
+    }
+  }
+
+  // ---------- Редактирование текста на месте ----------
+  const PLAINTEXT_OK = (() => {
+    try { const d = document.createElement('div'); d.contentEditable = 'plaintext-only'; return d.contentEditable === 'plaintext-only'; }
+    catch (_) { return false; }
+  })();
+
+  function editFieldClass(type) {
+    return type === 'note' ? 'note-text' : type === 'text' ? 'text-body' : type === 'link' ? 'link-title' : type === 'swatch' ? 'swatch-label' : null;
+  }
+  function readEditable(el, single) {
+    let s = typeof el.innerText === 'string' ? el.innerText : (el.textContent || '');
+    s = s.replace(/\u00a0/g, ' ').replace(/\r\n?/g, '\n');
+    if (single) s = s.replace(/\n+/g, ' ');
+    return s;
+  }
+  function setEditableText(el, text) {
+    el.textContent = text;
+    try {
+      const r = document.createRange();
+      r.selectNodeContents(el);
+      r.collapse(false);
+      const sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(r);
+    } catch (_) {}
+  }
+
+  function handleEditInput(ed) {
+    const it = itemsWithId(ed.id)[0];
+    if (!it) return;
+    const single = ed.type !== 'note' && ed.type !== 'text';
+    let s = readEditable(ed.el, single);
+    if (ed.type === 'link') {
+      if (s.length > 80) { s = s.slice(0, 80); setEditableText(ed.el, s); }
+      it.title = s;
+    } else if (ed.type === 'swatch') {
+      if (s.length > 24) { s = s.slice(0, 24); setEditableText(ed.el, s); }
+      it.label = s;
+    } else {
+      it.text = s;
+      if (ed.type === 'note') fitNoteHeight(it);
+      else fitTextHeight(it);
+    }
+    scheduleSave();
+  }
+
+  function handleEditKeyDown(e, ed) {
+    e.stopPropagation();
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      finishEdit({ cancel: true });
+      return;
+    }
+    if (modKey(e) && e.key === 'Enter') {
+      e.preventDefault();
+      finishEdit({ cancel: false });
+      return;
+    }
+    if (ed.type !== 'note' && ed.type !== 'text') {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        finishEdit({ cancel: false });
+        return;
+      }
+      // не даём вставлять перенос строки в однострочные подписи
+      if (e.key === 'Enter' && e.shiftKey) e.preventDefault();
+    }
+  }
+
+  function handleEditPaste(e, ed) {
+    e.preventDefault();
+    e.stopPropagation();
+    const cd = e.clipboardData;
+    let s = cd ? cd.getData('text/plain') || '' : '';
+    s = s.replace(/\r\n?/g, '\n');
+    if (ed.type !== 'note' && ed.type !== 'text') s = s.replace(/\s+/g, ' ').trim();
+    let ok = false;
+    try { ok = document.execCommand('insertText', false, s); } catch (_) {}
+    if (!ok) {
+      const sel = window.getSelection();
+      if (sel && sel.rangeCount) {
+        const r = sel.getRangeAt(0);
+        r.deleteContents();
+        const node = document.createTextNode(s);
+        r.insertNode(node);
+        r.setStartAfter(node);
+        r.collapse(true);
+        sel.removeAllRanges();
+        sel.addRange(r);
+      }
+    }
+    handleEditInput(ed);
+  }
+
+  function startEdit(it, opts = {}) {
+    if (!it || !EDITABLE.has(it.type)) return;
+    if (S.editing) {
+      if (S.editing.id === it.id) return;
+      finishEdit({ cancel: false });
+      it = itemsWithId(it.id)[0];
+      if (!it) return;
+    }
+    const root = itemEl(it.id);
+    if (!root) return;
+    const cls = editFieldClass(it.type);
+    const target = cls && root.querySelector('.' + cls);
+    if (!target) return;
+    const before = opts.before || snapshot();
+    const inputBefore = JSON.stringify(it);
+    S.selection = new Set([it.id]);
+    S.editing = {
+      id: it.id,
+      type: it.type,
+      el: target,
+      root,
+      before,
+      inputBefore,
+      isNewEmpty: !!opts.isNewEmpty,
+      cleanup: null,
+    };
+    const ed = S.editing;
+    target.setAttribute('contenteditable', PLAINTEXT_OK ? 'plaintext-only' : 'true');
+    target.spellcheck = false;
+    target.setAttribute('autocapitalize', 'off');
+    const onInput = () => { if (S.editing === ed) handleEditInput(ed); };
+    const onKeyDown = e => { if (S.editing === ed) handleEditKeyDown(e, ed); };
+    const onBlur = () => { if (S.editing === ed) finishEdit({ cancel: false }); };
+    const onPaste = e => { if (S.editing === ed) handleEditPaste(e, ed); };
+    const onDragStart = e => e.stopPropagation();
+    target.addEventListener('input', onInput);
+    target.addEventListener('keydown', onKeyDown);
+    target.addEventListener('blur', onBlur);
+    target.addEventListener('paste', onPaste);
+    target.addEventListener('dragstart', onDragStart);
+    ed.cleanup = () => {
+      target.removeEventListener('input', onInput);
+      target.removeEventListener('keydown', onKeyDown);
+      target.removeEventListener('blur', onBlur);
+      target.removeEventListener('paste', onPaste);
+      target.removeEventListener('dragstart', onDragStart);
+    };
+    syncSelectionUI();
+    renderInspector();
+    try { target.focus({ preventScroll: true }); } catch (_) { target.focus(); }
+    try {
+      const range = document.createRange();
+      range.selectNodeContents(target);
+      const sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+    } catch (_) {}
+  }
+
+  function finishEdit(opts = {}) {
+    const ed = S.editing;
+    if (!ed) return;
+    S.editing = null;
+    if (ed.cleanup) ed.cleanup();
+    const root = ed.root && ed.root.isConnected ? ed.root : itemEl(ed.id);
+    if (ed.el && ed.el.isConnected) ed.el.removeAttribute('contenteditable');
+    if (root) root.classList.remove('is-editing');
+
+    if (opts.cancel) {
+      restoreSnapshot(ed.before);
+      return;
+    }
+
+    let it = itemsWithId(ed.id)[0];
+    if (it && ed.el) {
+      const single = ed.type !== 'note' && ed.type !== 'text';
+      const s = readEditable(ed.el, single);
+      if (ed.type === 'link') {
+        const t = s.replace(/\s+/g, ' ').trim().slice(0, 80);
+        it.title = (!t || t.toLowerCase() === hostOf(it.url).toLowerCase()) ? '' : t;
+      } else if (ed.type === 'swatch') {
+        const lab = s.replace(/\s+/g, ' ').trim().slice(0, 24);
+        it.label = lab.toUpperCase() === String(it.color).toUpperCase() ? '' : lab;
+      } else {
+        it.text = s;
+      }
+    }
+
+    if (it) {
+      const text = String(it.text || '');
+      if ((it.type === 'text' && !text.trim()) || (it.type === 'note' && ed.isNewEmpty && !text.trim())) {
+        S.board.items = S.board.items.filter(x => x.id !== it.id);
+        S.selection.delete(it.id);
+        if (root && root.isConnected) root.remove();
+        it = null;
+      } else if (it.type === 'note') {
+        fitNoteHeight(it);
+        refreshItem(it);
+      } else if (it.type === 'text') {
+        fitTextHeight(it);
+        refreshItem(it);
+      } else {
+        refreshItem(it);
+      }
+    }
+    pushUndo(ed.before);
+    updateEmpty();
+    updateCount();
+    syncSelectionUI();
+    renderInspector();
+    scheduleSave();
+  }
+
+  // ---------- Жесты указателя ----------
+  function capturePointer(pointerId) {
+    try { els.board.setPointerCapture(pointerId); } catch (_) {}
+  }
+  function beginPan(e) {
+    S.lastClick = null;
+    S.gesture = { kind: 'pan', pointerId: e.pointerId, startX: e.clientX, startY: e.clientY, camX: S.cam.x, camY: S.cam.y };
+    els.board.classList.add('is-panning');
+    capturePointer(e.pointerId);
+    e.preventDefault();
+  }
+  function beginMove(e, it) {
+    const items = [];
+    for (const id of S.selection) {
+      const obj = itemsWithId(id)[0];
+      const el = itemEl(id);
+      if (obj && el) { el.classList.add('is-lifted'); items.push({ id, x: obj.x, y: obj.y, el }); }
+    }
+    S.gesture = {
+      kind: 'move', pointerId: e.pointerId, startX: e.clientX, startY: e.clientY, lastX: e.clientX, lastY: e.clientY,
+      zoom: S.cam.zoom, items, before: snapshot(), moved: false, clickId: it.id,
+    };
+    capturePointer(e.pointerId);
+  }
+  function beginResize(e, it, el, handle) {
+    const sx = (handle === 'se' || handle === 'ne') ? 1 : -1;
+    const sy = (handle === 'se' || handle === 'sw') ? 1 : -1;
+    const theta = (it.rot || 0) * Math.PI / 180, c = Math.cos(theta), s = Math.sin(theta);
+    const cx = it.x + it.w / 2, cy = it.y + it.h / 2;
+    const alx = -sx * it.w / 2, aly = -sy * it.h / 2;
+    const anchor = { x: cx + alx * c - aly * s, y: cy + alx * s + aly * c };
+    S.lastClick = null;
+    S.gesture = {
+      kind: 'resize', pointerId: e.pointerId, id: it.id, sx, sy, theta, anchor, before: snapshot(), el,
+      moved: false, startW: it.w, startH: it.h,
+    };
+    capturePointer(e.pointerId);
+  }
+  function beginRotate(e, it, el) {
+    const wp = screenToWorld(e.clientX, e.clientY);
+    const cx = it.x + it.w / 2, cy = it.y + it.h / 2;
+    S.lastClick = null;
+    S.gesture = {
+      kind: 'rotate', pointerId: e.pointerId, id: it.id, before: snapshot(), el, cx, cy,
+      startAngle: Math.atan2(wp.y - cy, wp.x - cx), startRot: it.rot || 0, moved: false,
+    };
+    capturePointer(e.pointerId);
+  }
+  function openLinkItem(it) {
+    if (!it || it.type !== 'link' || !it.url) return;
+    try {
+      const w = window.open(it.url, '_blank', 'noopener,noreferrer');
+      if (w) { try { w.opener = null; } catch (_) {} }
+    } catch (_) {}
+  }
+
+  function onPointerDown(e) {
+    if (S.gesture) return;
+    if (e.pointerType) S.lastPointerType = e.pointerType;
+    const rawTarget = e.target;
+    if (S.editing && rawTarget && rawTarget.closest && rawTarget.closest('.item.is-editing')) return; // курсор внутри текста
+    if (S.editing) finishEdit({ cancel: false });
+
+    const target = rawTarget && rawTarget.closest ? rawTarget : (rawTarget && rawTarget.parentElement);
+    const handleEl = target && target.closest ? target.closest('.handle') : null;
+    const rootEl = handleEl ? handleEl.closest('.item') : (target && target.closest ? target.closest('.item') : null);
+
+    const panFirst = e.button === 1 || S.space || S.tool === 'hand' || (e.pointerType === 'touch' && !rootEl);
+    if (panFirst) { beginPan(e); return; }
+    if (e.button !== 0 || S.tool !== 'select') return;
+
+    if (handleEl && rootEl) {
+      const it = itemsWithId(rootEl.dataset.id)[0];
+      if (!it || S.selection.size !== 1) return;
+      e.preventDefault();
+      if (handleEl.dataset.handle === 'rot') beginRotate(e, it, rootEl);
+      else beginResize(e, it, rootEl, handleEl.dataset.handle);
+      return;
+    }
+    if (rootEl) {
+      const it = itemsWithId(rootEl.dataset.id)[0];
+      if (!it) return;
+      if (modKey(e) && it.type === 'link') { e.preventDefault(); openLinkItem(it); return; }
+      e.preventDefault();
+      if (e.shiftKey) {
+        if (S.selection.has(it.id)) S.selection.delete(it.id); else S.selection.add(it.id);
+        S.lastClick = null;
+        syncSelectionUI();
+        renderInspector();
+        return;
+      }
+      if (!S.selection.has(it.id)) {
+        S.selection = new Set([it.id]);
+        syncSelectionUI();
+        renderInspector();
+      }
+      beginMove(e, it);
+      return;
+    }
+    // Пустое место: рамка выделения (мышь/перо) или панорама (касание — обработано выше)
+    e.preventDefault();
+    if (!e.shiftKey) clearSelection();
+    S.gesture = {
+      kind: 'marquee', pointerId: e.pointerId, startX: e.clientX, startY: e.clientY, lastX: e.clientX, lastY: e.clientY,
+      add: e.shiftKey, base: new Set(e.shiftKey ? S.selection : []), active: false,
+    };
+    capturePointer(e.pointerId);
+  }
+
+  function onPointerMove(e) {
+    const g = S.gesture;
+    if (!g || e.pointerId !== g.pointerId) return;
+    if (g.kind === 'pan') {
+      S.cam.x = g.camX + (e.clientX - g.startX);
+      S.cam.y = g.camY + (e.clientY - g.startY);
+      applyCam();
+      return;
+    }
+    g.lastX = e.clientX;
+    g.lastY = e.clientY;
+
+    if (g.kind === 'move') {
+      const z = g.zoom;
+      let dx = (e.clientX - g.startX) / z, dy = (e.clientY - g.startY) / z;
+      if (e.shiftKey) {
+        if (Math.abs(dx) >= Math.abs(dy)) dy = 0; else dx = 0;
+      }
+      for (const ci of g.items) {
+        const it = itemsWithId(ci.id)[0];
+        if (!it) continue;
+        it.x = round1(ci.x + dx);
+        it.y = round1(ci.y + dy);
+        setGeom(ci.el, it);
+      }
+      if (dx !== 0 || dy !== 0) g.moved = true;
+      return;
+    }
+
+    if (g.kind === 'marquee') {
+      const x1 = g.startX, y1 = g.startY, x2 = e.clientX, y2 = e.clientY;
+      if (!g.active && Math.hypot(x2 - x1, y2 - y1) < 4) return;
+      g.active = true;
+      const l = Math.min(x1, x2), t = Math.min(y1, y2), rw = Math.abs(x2 - x1), rh = Math.abs(y2 - y1);
+      els.marquee.hidden = false;
+      els.marquee.style.left = l + 'px';
+      els.marquee.style.top = t + 'px';
+      els.marquee.style.width = rw + 'px';
+      els.marquee.style.height = rh + 'px';
+      const z = S.cam.zoom, cx = S.cam.x, cy = S.cam.y;
+      const sel = new Set(g.base);
+      for (const it of S.board.items) {
+        const b = itemAABB(it);
+        const sx1 = cx + b.minX * z, sx2 = cx + b.maxX * z, sy1 = cy + b.minY * z, sy2 = cy + b.maxY * z;
+        if (sx2 >= l && sx1 <= l + rw && sy2 >= t && sy1 <= t + rh) sel.add(it.id);
+      }
+      S.selection = sel;
+      for (const el of $$('.item', els.world)) el.classList.toggle('is-selected', sel.has(el.dataset.id));
+      return;
+    }
+
+    if (g.kind === 'resize') {
+      const it = itemsWithId(g.id)[0];
+      if (!it) return;
+      const pw = screenToWorld(e.clientX, e.clientY);
+      const dx = pw.x - g.anchor.x, dy = pw.y - g.anchor.y;
+      const c = Math.cos(g.theta), s = Math.sin(g.theta);
+      const lx = dx * c + dy * s, ly = -dx * s + dy * c;
+      let nw = 1, nh = 1;
+      const min = MIN[it.type] || [40, 30];
+      const lock = it.type === 'image' || e.shiftKey;
+      if (lock) {
+        const r = g.startW / g.startH;
+        const candW = Math.max(min[0], g.sx * lx), candH = Math.max(min[1], g.sy * ly);
+        if (candW / candH >= r) {
+          nw = candW; nh = nw / r;
+          if (nh < min[1]) { nh = min[1]; nw = nh * r; }
+        } else {
+          nh = candH; nw = nh * r;
+          if (nw < min[0]) { nw = min[0]; nh = nw / r; }
+        }
+      } else {
+        nw = clamp(g.sx * lx, min[0], 6000);
+        nh = clamp(g.sy * ly, min[1], 6000);
+      }
+      if (nw > 6000 || nh > 6000) { const f = 6000 / Math.max(nw, nh); nw *= f; nh *= f; }
+      const ncx = g.anchor.x + (g.sx * nw / 2) * c - (g.sy * nh / 2) * s;
+      const ncy = g.anchor.y + (g.sx * nw / 2) * s + (g.sy * nh / 2) * c;
+      it.w = round1(nw);
+      it.h = round1(nh);
+      it.x = round1(ncx - it.w / 2);
+      it.y = round1(ncy - it.h / 2);
+      setGeom(g.el, it);
+      g.moved = true;
+      return;
+    }
+
+    if (g.kind === 'rotate') {
+      const it = itemsWithId(g.id)[0];
+      if (!it) return;
+      const pw = screenToWorld(e.clientX, e.clientY);
+      const ang = Math.atan2(pw.y - g.cy, pw.x - g.cx);
+      let deg = g.startRot + (ang - g.startAngle) * 180 / Math.PI;
+      if (e.shiftKey) deg = Math.round(deg / 15) * 15;
+      it.rot = round1(normRot(deg));
+      g.el.style.transform = `rotate(${it.rot}deg)`;
+      g.moved = true;
+    }
+  }
+
+  function onPointerUp(e) {
+    const g = S.gesture;
+    if (!g || e.pointerId !== g.pointerId) return;
+    e.preventDefault();
+    finishGesture(false);
+  }
+  function onPointerCancel(e) {
+    const g = S.gesture;
+    if (!g || e.pointerId !== g.pointerId) return;
+    finishGesture(true);
+  }
+
+  function handleClickOrDouble(clickId, x, y, cancelled) {
+    if (cancelled) { S.lastClick = null; return; }
+    const now = performance.now();
+    const lc = S.lastClick;
+    if (lc && lc.id === clickId && now - lc.time < 380 && Math.hypot(x - lc.x, y - lc.y) < 9) {
+      S.lastClick = null;
+      handleDoubleActivate(clickId, x, y);
+      return;
+    }
+    S.lastClick = { id: clickId, time: now, x, y };
+    if (clickId && S.selection.size > 1 && S.selection.has(clickId)) {
+      S.selection = new Set([clickId]);
+      syncSelectionUI();
+      renderInspector();
+    }
+  }
+  function handleDoubleActivate(clickId, x, y) {
+    if (S.tool !== 'select') return;
+    if (clickId) {
+      const it = itemsWithId(clickId)[0];
+      if (it && EDITABLE.has(it.type)) startEdit(it);
+    } else {
+      const wp = screenToWorld(x, y);
+      createNoteAt(wp, { empty: true, edit: true });
+    }
+  }
+
+  function finishGesture(cancelled) {
+    const g = S.gesture;
+    if (!g) return;
+    S.gesture = null;
+    try { els.board.releasePointerCapture(g.pointerId); } catch (_) {}
+    els.board.classList.remove('is-panning');
+
+    if (g.kind === 'pan') return;
+
+    if (g.kind === 'move') {
+      for (const ci of g.items) ci.el.classList.remove('is-lifted');
+      if (g.moved) {
+        pushUndo(g.before);
+        scheduleSave();
+      } else {
+        handleClickOrDouble(g.clickId, g.lastX, g.lastY, cancelled);
+      }
+      return;
+    }
+
+    if (g.kind === 'marquee') {
+      els.marquee.hidden = true;
+      if (g.active) {
+        S.lastClick = null;
+        syncSelectionUI();
+        renderInspector();
+      } else {
+        handleClickOrDouble(null, g.lastX, g.lastY, cancelled);
+      }
+      return;
+    }
+
+    if (g.kind === 'resize') {
+      const it = itemsWithId(g.id)[0];
+      if (it && g.moved) {
+        if (it.type === 'text') fitTextHeight(it);
+        pushUndo(g.before);
+        scheduleSave();
+      }
+      if (!cancelled) S.lastClick = null;
+      syncSelectionUI();
+      return;
+    }
+
+    if (g.kind === 'rotate') {
+      if (g.moved) { pushUndo(g.before); scheduleSave(); }
+      if (!cancelled) S.lastClick = null;
+      syncSelectionUI();
+    }
+  }
+
+  function onWheel(e) {
+    if (S.gesture) { e.preventDefault(); return; }
+    e.preventDefault();
+    if (e.ctrlKey || e.metaKey) {
+      const k = e.deltaMode === 1 ? 0.05 : e.deltaMode === 2 ? 0.5 : 0.0018;
+      zoomAt(e.clientX, e.clientY, S.cam.zoom * Math.exp(-e.deltaY * k));
+      return;
+    }
+    const k = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? window.innerHeight : 1;
+    if (e.shiftKey && !e.deltaX) S.cam.x -= e.deltaY * k;
+    else { S.cam.x -= e.deltaX * k; S.cam.y -= e.deltaY * k; }
+    applyCam();
+  }
+
+  function onBoardDragStart(e) {
+    const t = e.target;
+    if (t && t.closest && t.closest('[contenteditable]')) return;
+    e.preventDefault();
+  }
+
+  // ---------- Создание объектов ----------
+  function escHtml(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
+  }
+  function normHex(s) {
+    s = String(s || '').trim().toLowerCase();
+    if (/^#[0-9a-f]{6}$/.test(s)) return s;
+    if (/^#[0-9a-f]{3}$/.test(s)) return '#' + s[1] + s[1] + s[2] + s[2] + s[3] + s[3];
+    return '#000000';
+  }
+  function nextSpawn(spread = 1) {
+    const a = viewAnchor();
+    const p = screenToWorld(a.x, a.y);
+    const k = (S.cascade++ % 9) - 4;
+    return { x: round1(p.x + k * 15 * spread), y: round1(p.y + k * 13 * spread) };
+  }
+  function markNew(ids, ms = 280) {
+    for (const id of ids) {
+      const el = itemEl(id);
+      if (!el) continue;
+      el.classList.add('is-new');
+      setTimeout(() => { if (el.isConnected) el.classList.remove('is-new'); }, ms);
+    }
+  }
+
+  function addItemsBatch(items, before) {
+    if (!items || !items.length) return [];
+    const prev = before || snapshot();
+    S.board.items.push(...items);
+    S.selection = new Set(items.map(i => i.id));
+    renderItems();
+    markNew(items.map(i => i.id));
+    pushUndo(prev);
+    renderInspector();
+    scheduleSave();
+    return items;
+  }
+  function addItemWithHistory(it, before) { return addItemsBatch([it], before)[0]; }
+
+  function createNoteAt(wp, opts = {}) {
+    if (S.editing) finishEdit({ cancel: false });
+    const w = opts.w || 252;
+    const empty = !!opts.empty;
+    const text = empty ? '' : (opts.text != null ? String(opts.text) : 'Новая заметка');
+    const h = opts.h || (empty ? 150 : 180);
+    const it = {
+      id: uid('i'), type: 'note', x: round1(wp.x - w / 2), y: round1(wp.y - h / 2), w, h, rot: 0,
+      text, tone: opts.tone || 'sand', size: opts.size || 'm',
+    };
+    const prev = snapshot();
+    S.board.items.push(it);
+    S.selection = new Set([it.id]);
+    renderItems();
+    if (opts.edit) {
+      startEdit(it, { before: prev, isNewEmpty: empty && !text });
+      return it;
+    }
+    if (text) fitNoteHeight(it);
+    pushUndo(prev);
+    renderInspector();
+    scheduleSave();
+    markNew([it.id]);
+    return it;
+  }
+  function newNote() {
+    const p = nextSpawn();
+    return createNoteAt(p, { text: 'Новая заметка' });
+  }
+  function addText() {
+    if (S.editing) finishEdit({ cancel: false });
+    const font = 'sans', size = 'm', color = 'ink', text = 'Текст';
+    const p = nextSpawn();
+    const w = Math.max(200, Math.ceil(measureTextWidth(text, font, TEXT_SIZES[size])) + 12);
+    const h = Math.max(MIN.text[1], Math.ceil(TEXT_SIZES[size] * 1.2));
+    const it = {
+      id: uid('i'), type: 'text', x: round1(p.x - w / 2), y: round1(p.y - h / 2), w, h, rot: 0,
+      text, font, size, color,
+    };
+    addItemWithHistory(it);
+    const el = itemEl(it.id);
+    if (el) setGeom(el, it);
+    return it;
+  }
+  function addSwatch() {
+    const color = SWATCH_PRESETS[S.swatchIdx % SWATCH_PRESETS.length];
+    S.swatchIdx++;
+    const w = 136, h = 166;
+    const p = nextSpawn();
+    const it = { id: uid('i'), type: 'swatch', x: round1(p.x - w / 2), y: round1(p.y - h / 2), w, h, rot: 0, color, label: '' };
+    return addItemWithHistory(it);
+  }
+  function addLinkItem(url, title, point) {
+    if (S.editing) finishEdit({ cancel: false });
+    const w = 300, h = 104;
+    const p = point || nextSpawn();
+    const host = hostOf(url);
+    const clean = String(title || '').replace(/\s+/g, ' ').trim().slice(0, 80);
+    const it = {
+      id: uid('i'), type: 'link', x: round1(p.x - w / 2), y: round1(p.y - h / 2), w, h, rot: 0,
+      url, title: (clean && clean.toLowerCase() !== host.toLowerCase()) ? clean : '', tone: 'chalk',
+    };
+    return addItemWithHistory(it);
+  }
+  function pickImage() {
+    els.fileInput.value = '';
+    els.fileInput.click();
+  }
+
+  // ---------- Диалог ссылки ----------
+  function showLinkError(msg) {
+    els.linkError.textContent = msg;
+    els.linkError.hidden = false;
+    try { els.linkUrl.focus(); } catch (_) {}
+  }
+  function openLinkDialog() {
+    if (S.editing) finishEdit({ cancel: false });
+    if (els.linkDialog.open) return;
+    S.linkPoint = nextSpawn(0.6);
+    els.linkForm.reset();
+    els.linkError.hidden = true;
+    els.linkError.textContent = '';
+    try { els.linkDialog.showModal(); } catch (_) { els.linkDialog.setAttribute('open', ''); }
+    setTimeout(() => { try { els.linkUrl.focus(); els.linkUrl.select(); } catch (_) {} }, 20);
+  }
+  function submitLinkForm() {
+    const raw = els.linkUrl.value.trim();
+    if (!raw) { showLinkError('Вставьте адрес сайта — например, https://example.com'); return; }
+    const url = normalizeUrl(raw);
+    if (!url) { showLinkError('Это не похоже на адрес сайта. Нужна ссылка вида https://example.com'); return; }
+    if (url.length > 2000) { showLinkError('Слишком длинная ссылка — до 2000 символов'); return; }
+    els.linkError.hidden = true;
+    const title = els.linkTitle.value;
+    const point = S.linkPoint || nextSpawn(0.6);
+    S.linkPoint = null;
+    els.linkDialog.close('ok');
+    addLinkItem(url, title, point);
+  }
+
+  // ---------- Инспектор ----------
+  function segHtml(dataIns, val, label, on, cls = '', title = '', dataVal = true) {
+    const attrs = dataVal ? ` data-ins="${dataIns}" data-val="${escHtml(val)}"` : ` data-ins="${dataIns}"`;
+    return `<button class="seg-btn${cls ? ' ' + cls : ''}${on ? ' is-on' : ''}" type="button"${attrs} aria-pressed="${on ? 'true' : 'false'}"${title ? ` title="${escHtml(title)}"` : ''}>${label}</button>`;
+  }
+  function dotHtml(dataIns, val, cssColor, on, title) {
+    return `<button class="dot${on ? ' is-on' : ''}" type="button" data-ins="${dataIns}" data-val="${escHtml(val)}" style="--dot:${escHtml(cssColor)}" aria-label="${escHtml(title)}" title="${escHtml(title)}" aria-pressed="${on ? 'true' : 'false'}"></button>`;
+  }
+  function ibHtml(dataIns, iconName, label, extra = '') {
+    return `<button class="ib${extra}" type="button" data-ins="${dataIns}" aria-label="${escHtml(label)}" title="${escHtml(label)}">${icon(iconName)}</button>`;
+  }
+
+  function renderInspector() {
+    const box = els.inspector;
+    if (!S.board) { box.innerHTML = ''; return; }
+    if (S.editing) {
+      box.innerHTML = `<span class="ins-hint">Ctrl+Enter — закончить · Esc — отменить</span>`;
+      return;
+    }
+    const ids = [...S.selection];
+    if (!ids.length) {
+      const bg = BGS[S.board.bg] ? S.board.bg : 'dots';
+      const segs = Object.keys(BGS).map(k => segHtml('bg', k, BGS[k], bg === k)).join('');
+      box.innerHTML = `<span class="ins-label">Фон</span><div class="seg" role="group" aria-label="Узор фона">${segs}</div><span class="ins-sep"></span><span class="ins-hint">Двойной щелчок по холсту — заметка</span>`;
+      return;
+    }
+    const actions = `<span class="ins-sep"></span><div class="ins-group">${ibHtml('dup', 'copy', 'Дублировать · Ctrl+D')}${ibHtml('del', 'trash', 'Удалить · Delete', ' danger')}</div>`;
+    if (ids.length > 1) {
+      box.innerHTML = `<span class="ins-count">Выбрано: ${ids.length}</span>${actions}`;
+      return;
+    }
+    const it = S.board.items.find(i => i.id === ids[0]);
+    if (!it) { box.innerHTML = ''; return; }
+    const parts = [];
+    const label = t => `<span class="ins-label">${t}</span>`;
+    const sep = '<span class="ins-sep"></span>';
+    if (it.type === 'image') {
+      const bez = BEZELS[it.bezel] ? it.bezel : 'thin';
+      parts.push(label('Оправа'), `<div class="seg" role="group" aria-label="Оправа картинки">${Object.keys(BEZELS).map(k => segHtml('bezel', k, BEZELS[k], bez === k)).join('')}</div>`);
+    } else if (it.type === 'note') {
+      parts.push(label('Бумага'), `<div class="dots" role="group" aria-label="Цвет бумаги">${Object.keys(PAPER).map(k => dotHtml('tone', k, PAPER[k], it.tone === k, PAPER_NAMES[k])).join('')}</div>`, sep);
+      parts.push(label('Кегль'), `<div class="seg" role="group" aria-label="Размер текста заметки">${Object.keys(NOTE_SIZES).map(k => segHtml('note-size', k, NOTE_SIZE_NAMES[k], it.size === k)).join('')}</div>`);
+    } else if (it.type === 'text') {
+      parts.push(label('Шрифт'), `<div class="seg" role="group" aria-label="Шрифт">${Object.keys(FONTS).map(k => segHtml('font', k, FONTS[k], it.font === k, 'font-preview font-' + k)).join('')}</div>`, sep);
+      parts.push(label('Размер'), `<div class="seg" role="group" aria-label="Размер текста">${Object.keys(TEXT_SIZES).map(k => segHtml('text-size', k, k.toUpperCase(), it.size === k, '', TEXT_SIZE_NAMES[k])).join('')}</div>`, sep);
+      parts.push(label('Цвет'), `<div class="dots" role="group" aria-label="Цвет текста">${Object.keys(TEXT_COLORS).map(k => dotHtml('text-color', k, 'var(' + TEXT_COLOR_VAR[k] + ')', it.color === k, TEXT_COLORS[k])).join('')}</div>`);
+    } else if (it.type === 'link') {
+      parts.push(label('Тон'), `<div class="seg" role="group" aria-label="Тон карточки">${Object.keys(LINK_TONES).map(k => segHtml('link-tone', k, LINK_TONES[k], it.tone === k)).join('')}</div>`, sep);
+      parts.push(`<div class="ins-group"><button class="ib" type="button" data-ins="open" aria-label="Открыть ссылку в новой вкладке" title="Открыть ссылку">${icon('open')}</button></div>`);
+    } else if (it.type === 'swatch') {
+      const hex = normHex(it.color);
+      const pres = SWATCH_PRESETS.map((c, i) => dotHtml('swatch-preset', c, c, String(it.color).toLowerCase() === c, SWATCH_NAMES[i] || c)).join('');
+      parts.push(label('Цвет'), `<div class="dots" role="group" aria-label="Цветовые пресеты">${pres}</div>`,
+        `<label class="color-well" style="--dot:${escHtml(hex)}" title="Свой цвет"><input type="color" value="${escHtml(hex)}" data-swatch-color aria-label="Свой цвет"></label>`,
+        `<span class="color-hex">${escHtml(hex.toUpperCase())}</span>`);
+    } else if (it.type === 'file') {
+      parts.push(label('Файл'), `<span class="ins-hint" title="${escHtml(it.name || '')}">${escHtml(it.name || 'Файл')}</span>`);
+    }
+    box.innerHTML = parts.join('') + actions;
+  }
+
+  function onInspectorClick(e) {
+    const btn = e.target.closest ? e.target.closest('[data-ins]') : null;
+    if (!btn || !els.inspector.contains(btn)) return;
+    if (btn.tagName === 'INPUT') return;
+    const action = btn.dataset.ins, val = btn.dataset.val;
+    if (action === 'dup') { duplicateSelection(); return; }
+    if (action === 'del') { deleteSelection(); return; }
+    if (action === 'bg') {
+      if (!BGS[val] || S.board.bg === val) return;
+      if (S.editing) finishEdit({ cancel: false });
+      const before = snapshot();
+      S.board.bg = val;
+      applyBg();
+      pushUndo(before);
+      renderInspector();
+      scheduleSave();
+      return;
+    }
+    const it = singleSelected();
+    if (!it) return;
+    if (S.editing) finishEdit({ cancel: false });
+    if (action === 'open' && it.type === 'link') { openLinkItem(it); return; }
+    const before = snapshot();
+    let changed = false;
+    if (action === 'bezel' && it.type === 'image' && BEZELS[val] && it.bezel !== val) { it.bezel = val; changed = true; }
+    else if (action === 'tone' && it.type === 'note' && PAPER[val] && it.tone !== val) { it.tone = val; changed = true; }
+    else if (action === 'note-size' && it.type === 'note' && NOTE_SIZES[val] && it.size !== val) { it.size = val; changed = true; }
+    else if (action === 'font' && it.type === 'text' && FONTS[val] && it.font !== val) { it.font = val; changed = true; }
+    else if (action === 'text-size' && it.type === 'text' && TEXT_SIZES[val] && it.size !== val) { it.size = val; changed = true; }
+    else if (action === 'text-color' && it.type === 'text' && TEXT_COLORS[val] && it.color !== val) { it.color = val; changed = true; }
+    else if (action === 'link-tone' && it.type === 'link' && LINK_TONES[val] && it.tone !== val) { it.tone = val; changed = true; }
+    else if (action === 'swatch-preset' && it.type === 'swatch') {
+      const c = normHex(val);
+      if (it.color !== c) { it.color = c; changed = true; }
+    }
+    if (!changed) return;
+    refreshItem(it);
+    if (it.type === 'text') fitTextHeight(it);
+    if (it.type === 'note') fitNoteHeight(it);
+    pushUndo(before);
+    scheduleSave();
+    renderInspector();
+  }
+
+  function onInspectorInput(e) {
+    const inp = e.target.closest ? e.target.closest('input[data-swatch-color]') : null;
+    if (!inp) return;
+    const it = singleSelected();
+    if (!it || it.type !== 'swatch') return;
+    if (!S.colorEditBefore) S.colorEditBefore = snapshot();
+    const c = normHex(inp.value);
+    it.color = c;
+    const el = itemEl(it.id);
+    if (el) {
+      const col = el.querySelector('.swatch-color');
+      if (col) col.style.background = c;
+      const lab = el.querySelector('.swatch-label');
+      if (lab && !String(it.label || '').trim()) lab.textContent = c.toUpperCase();
+    }
+    const well = inp.closest('.color-well');
+    if (well) well.style.setProperty('--dot', c);
+    const hex = els.inspector.querySelector('.color-hex');
+    if (hex) hex.textContent = c.toUpperCase();
+    scheduleSave();
+  }
+  function onInspectorChange(e) {
+    const inp = e.target.closest ? e.target.closest('input[data-swatch-color]') : null;
+    if (!inp) return;
+    const before = S.colorEditBefore;
+    S.colorEditBefore = null;
+    if (!before) return;
+    pushUndo(before);
+    renderInspector();
+    scheduleSave();
+  }
+
+  function setTool(tool) {
+    if (tool !== 'select' && tool !== 'hand') tool = 'select';
+    if (S.editing) finishEdit({ cancel: false });
+    if (S.tool !== tool) S.lastClick = null;
+    S.tool = tool;
+    els.board.dataset.tool = tool;
+    for (const b of $$('[data-tool]', els.rail)) {
+      const on = b.dataset.tool === tool;
+      b.classList.toggle('is-on', on);
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
+    }
+  }
+
+  function doRailAct(act) {
+    if (act === 'add-note') newNote();
+    else if (act === 'add-text') addText();
+    else if (act === 'add-image') pickImage();
+    else if (act === 'add-link') openLinkDialog();
+    else if (act === 'add-swatch') addSwatch();
+  }
+
+  // ---------- Тост, тема, меню экспорта ----------
+  function toast(msg, ms = 2800) {
+    els.toast.textContent = msg;
+    els.toast.classList.add('is-on');
+    clearTimeout(S.toastTimer);
+    S.toastTimer = setTimeout(() => els.toast.classList.remove('is-on'), ms);
+  }
+
+  function applyThemeUI() {
+    const dark = els.root.dataset.theme === 'dark';
+    els.themeToggle.setAttribute('aria-checked', dark ? 'true' : 'false');
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute('content', dark ? '#151718' : '#e5e1da');
+  }
+  function setTheme(theme) {
+    theme = theme === 'dark' ? 'dark' : 'light';
+    els.root.dataset.theme = theme;
+    applyThemeUI();
+    try { localStorage.setItem('knopka-theme', theme); } catch (_) {}
+  }
+  function toggleTheme() {
+    setTheme(els.root.dataset.theme === 'dark' ? 'light' : 'dark');
+    scheduleSave(); // цвет темы тоже сохранится в мете при следующей записи
+  }
+
+  function openExportMenu() {
+    if (S.menuOpen) return;
+    S.menuOpen = true;
+    els.exportMenu.hidden = false;
+    els.exportBtn.setAttribute('aria-expanded', 'true');
+    const first = els.exportMenu.querySelector('.menu-item');
+    if (first) { try { first.focus({ preventScroll: true }); } catch (_) {} }
+  }
+  function closeExportMenu(refocus = false) {
+    if (!S.menuOpen) return;
+    S.menuOpen = false;
+    els.exportMenu.hidden = true;
+    els.exportBtn.setAttribute('aria-expanded', 'false');
+    if (refocus) { try { els.exportBtn.focus({ preventScroll: true }); } catch (_) {} }
+  }
+  function toggleExportMenu() {
+    if (S.menuOpen) closeExportMenu(false); else openExportMenu();
+  }
+
+  // ---------- Диалоги ----------
+  let confirmState = null;
+  function askConfirm(opts = {}) {
+    return new Promise(resolve => {
+      if (confirmState) { const prev = confirmState; confirmState = null; prev.resolve(false); }
+      confirmState = { resolve };
+      els.confirmTitle.textContent = opts.title || 'Удалить?';
+      els.confirmText.textContent = opts.text || '';
+      els.confirmOk.textContent = opts.okLabel || 'Удалить';
+      els.confirmCancel.textContent = opts.cancelLabel || 'Оставить';
+      if (els.confirmDialog.open) els.confirmDialog.close('cancel');
+      els.confirmDialog.returnValue = 'cancel';
+      try { els.confirmDialog.showModal(); } catch (_) { els.confirmDialog.setAttribute('open', ''); }
+      try { els.confirmCancel.focus({ preventScroll: true }); } catch (_) {}
+    });
+  }
+
+  // ---------- Название доски ----------
+  function onTitleInput() {
+    S.board.name = els.title.value.slice(0, 60);
+    scheduleSave();
+  }
+  function onTitleBlur() {
+    const v = els.title.value.replace(/\s+/g, ' ').trim().slice(0, 60);
+    if (els.title.value !== v) els.title.value = v;
+    if (S.board.name !== v) { S.board.name = v; scheduleSave(); }
+  }
+
+  // ---------- Клавиатура ----------
+  function isTypingTarget(t) {
+    if (!t || !t.tagName) return false;
+    const tag = t.tagName;
+    return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || t.isContentEditable;
+  }
+  function endNudgeBurst() {
+    if (S.nudgeActive) { S.nudgeActive = false; clearTimeout(S.nudgeTimer); }
+  }
+  function onKeyDown(e) {
+    if (e.defaultPrevented) return;
+    const t = e.target;
+    if (isTypingTarget(t)) {
+      if (t === els.title && (e.key === 'Enter' || e.key === 'Escape')) { e.preventDefault(); t.blur(); }
+      return;
+    }
+    if (document.querySelector('dialog[open]')) return;
+    if (S.menuOpen) {
+      if (e.key === 'Escape') { e.preventDefault(); closeExportMenu(true); }
+      return;
+    }
+    if (S.shelfOpen) {
+      if (e.key === 'Escape') { e.preventDefault(); closeShelf(true); }
+      return;
+    }
+    const mod = modKey(e);
+    if (mod) {
+      const k = e.key.toLowerCase();
+      if (!e.altKey) {
+        if (k === 'z' && !e.shiftKey) { e.preventDefault(); endNudgeBurst(); doUndo(); return; }
+        if ((k === 'z' && e.shiftKey) || k === 'y') { e.preventDefault(); endNudgeBurst(); doRedo(); return; }
+        if (k === 'd') { e.preventDefault(); endNudgeBurst(); if (S.selection.size) duplicateSelection(); return; }
+        if (k === 'a') { e.preventDefault(); selectAll(); return; }
+        if (k === '0') { e.preventDefault(); fitView(); return; }
+        if (k === '=' || k === '+') { e.preventDefault(); zoomStep(1.2); return; }
+        if (k === '-' || k === '_') { e.preventDefault(); zoomStep(1 / 1.2); return; }
+      }
+      return;
+    }
+    if (e.code === 'Space' || e.key === ' ') {
+      if (t.closest && t.closest('button, a, [role="button"]')) return; // не мешаем нативной активации с клавиатуры
+      e.preventDefault();
+      if (!S.space) { S.space = true; els.board.classList.add('is-space'); S.lastClick = null; }
+      return;
+    }
+    if (e.altKey) return;
+    const key = e.key;
+    if (key === 'Escape') {
+      if (S.selection.size) { e.preventDefault(); clearSelection(); }
+      return;
+    }
+    if (key === 'Delete' || key === 'Backspace') {
+      e.preventDefault();
+      if (S.selection.size) { endNudgeBurst(); deleteSelection(); }
+      return;
+    }
+    if (key === 'ArrowLeft' || key === 'ArrowRight' || key === 'ArrowUp' || key === 'ArrowDown') {
+      if (!S.selection.size) return;
+      e.preventDefault();
+      const step = (e.shiftKey ? 10 : 1) / S.cam.zoom;
+      if (key === 'ArrowLeft') nudgeSelection(-step, 0, true);
+      else if (key === 'ArrowRight') nudgeSelection(step, 0, true);
+      else if (key === 'ArrowUp') nudgeSelection(0, -step, true);
+      else nudgeSelection(0, step, true);
+      return;
+    }
+    if (e.repeat) return;
+    const k = key.toLowerCase();
+    if (k === 'v') { setTool('select'); return; }
+    if (k === 'h') { setTool('hand'); return; }
+    if (k === 'n') { doRailAct('add-note'); return; }
+    if (k === 't') { doRailAct('add-text'); return; }
+    if (k === 'i') { doRailAct('add-image'); return; }
+    if (k === 'l') { doRailAct('add-link'); return; }
+    if (k === 'c') { doRailAct('add-swatch'); return; }
+    if (k === '0') { fitView(); return; }
+    if (k === '1') { const a = viewAnchor(); zoomAt(a.x, a.y, 1); return; }
+    if (k === 'enter') {
+      const it = singleSelected();
+      if (it && EDITABLE.has(it.type)) { e.preventDefault(); startEdit(it); }
+      return;
+    }
+    if (k === '+' || k === '=') { zoomStep(1.2); return; }
+    if (k === '-' || k === '_') { zoomStep(1 / 1.2); return; }
+  }
+  function onKeyUp(e) {
+    if (e.code === 'Space' || e.key === ' ') {
+      S.space = false;
+      els.board.classList.remove('is-space');
+    }
+  }
+  function resetTransientInput() {
+    S.space = false;
+    els.board.classList.remove('is-space', 'is-panning');
+    if (S.gesture) finishGesture(true);
+  }
+
+  // ---------- Импорт: файлы, картинки, буфер, перетаскивание ----------
+  function extOf(name, mime) {
+    const m = /\.([a-z0-9]{1,8})$/i.exec(String(name || '').trim());
+    if (m) return m[1].toUpperCase().slice(0, 6);
+    const mt = String(mime || '').split('/')[1];
+    if (mt) return mt.replace(/[^a-z0-9]/gi, '').toUpperCase().slice(0, 6) || 'FILE';
+    return 'FILE';
+  }
+  function fileCardItem(file) {
+    return {
+      id: uid('i'), type: 'file', x: 0, y: 0, w: 252, h: 90, rot: 0,
+      name: (file && file.name) || 'Файл', ext: extOf(file && file.name, file && file.type), size: (file && file.size) || 0,
+    };
+  }
+  function cleanTitle(title, url) {
+    const t = String(title || '').replace(/\s+/g, ' ').trim().slice(0, 80);
+    const h = hostOf(url);
+    return (!t || t.toLowerCase() === h.toLowerCase()) ? '' : t;
+  }
+  function layoutGrid(items, base) {
+    const n = items.length;
+    if (!n) return;
+    if (n === 1) {
+      const it = items[0];
+      it.x = round1(base.x - it.w / 2);
+      it.y = round1(base.y - it.h / 2);
+      return;
+    }
+    const cols = Math.ceil(Math.sqrt(n)), rows = Math.ceil(n / cols), cellW = 304, cellH = 236;
+    for (let i = 0; i < n; i++) {
+      const col = i % cols, row = Math.floor(i / cols);
+      const cx = base.x + (col - (cols - 1) / 2) * cellW;
+      const cy = base.y + (row - (rows - 1) / 2) * cellH;
+      items[i].x = round1(cx - items[i].w / 2);
+      items[i].y = round1(cy - items[i].h / 2);
+    }
+  }
+  function fitImageSize(nw, nh) {
+    const long = Math.max(nw, nh) || 1;
+    const target = clamp(long, 140, 300);
+    const s = target / long;
+    return { w: Math.max(MIN.image[0], Math.round(nw * s)), h: Math.max(MIN.image[1], Math.round(nh * s)) };
+  }
+
+  async function decodeImage(blob) {
+    if (typeof createImageBitmap === 'function') {
+      try {
+        const bmp = await createImageBitmap(blob);
+        return { source: bmp, width: bmp.width, height: bmp.height, close: () => { try { bmp.close(); } catch (_) {} } };
+      } catch (_) {}
+    }
+    const url = URL.createObjectURL(blob);
+    try {
+      const img = await new Promise((res, rej) => {
+        const im = new Image();
+        im.onload = () => res(im);
+        im.onerror = () => rej(new Error('Не удалось раскодировать изображение'));
+        im.src = url;
+      });
+      return { source: img, width: img.naturalWidth || img.width, height: img.naturalHeight || img.height, close: () => URL.revokeObjectURL(url) };
+    } catch (err) {
+      URL.revokeObjectURL(url);
+      throw err;
+    }
+  }
+
+  async function prepareImageBlob(blob) {
+    if (!blob || !blob.size) throw new Error('Пустой файл');
+    const dec = await decodeImage(blob);
+    const nw = dec.width, nh = dec.height;
+    if (!nw || !nh) { dec.close(); throw new Error('Нулевой размер изображения'); }
+    let out = { blob, width: nw, height: nh, type: blob.type || 'image/png' };
+    const tooBig = nw > MAX_IMAGE_SIDE || nh > MAX_IMAGE_SIDE || blob.size > MAX_IMAGE_BYTES;
+    if (tooBig) {
+      const scale = Math.min(1, MAX_IMAGE_SIDE / Math.max(nw, nh));
+      const w = Math.max(1, Math.round(nw * scale)), h = Math.max(1, Math.round(nh * scale));
+      const canvas = document.createElement('canvas');
+      canvas.width = w; canvas.height = h;
+      const ctx = canvas.getContext('2d');
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(dec.source, 0, 0, w, h);
+      let converted = null;
+      for (const mime of ['image/webp', 'image/jpeg']) {
+        try { converted = await new Promise(res => canvas.toBlob(b => res(b), mime, 0.9)); } catch (_) { converted = null; }
+        if (converted && converted.size) break;
+      }
+      if (!converted || !converted.size) { dec.close(); throw new Error('Не удалось сжать изображение'); }
+      out = { blob: converted, width: w, height: h, type: converted.type || 'image/webp' };
+    }
+    dec.close();
+    return out;
+  }
+
+  async function storeAsset(blob, type, name, w, h) {
+    const id = uid('a');
+    const rec = { id, blob, type, name, w, h, url: URL.createObjectURL(blob) };
+    S.assets.set(id, rec);
+    try { await idbPut('assets', { id, blob, type, name, w, h, createdAt: Date.now() }); }
+    catch (err) { console.warn('Кнопка: не удалось сохранить картинку в хранилище', err); }
+    return rec;
+  }
+
+  async function importImageBlobItem(blob, center, name) {
+    const p = await prepareImageBlob(blob);
+    const rec = await storeAsset(p.blob, p.type, name || 'Картинка', p.width, p.height);
+    const dim = fitImageSize(p.width, p.height);
+    const it = {
+      id: uid('i'), type: 'image', x: round1(center.x - dim.w / 2), y: round1(center.y - dim.h / 2),
+      w: dim.w, h: dim.h, rot: 0, assetId: rec.id, bezel: 'thin',
+    };
+    return it;
+  }
+
+  async function addFiles(fileList, center) {
+    const files = Array.from(fileList || []);
+    if (!files.length) return;
+    if (S.editing) finishEdit({ cancel: false });
+    if (files.length === 1 && /\.knopka$/i.test(files[0].name || '')) {
+      await importBoardFile(files[0]);
+      return;
+    }
+    const before = snapshot();
+    const base = center || nextSpawn(0.6);
+    const items = [];
+    let failed = 0;
+    for (const file of files) {
+      const name = file.name || 'Файл';
+      const isRaster = /^image\//i.test(file.type || '') && !/svg|gif/i.test(file.type || '');
+      if (isRaster) {
+        try {
+          const it = await importImageBlobItem(file, { x: 0, y: 0 }, name);
+          items.push(it);
+        } catch (err) {
+          console.warn('Кнопка: картинка не открылась', name, err);
+          failed++;
+          if (failed <= 3) toast('Не удалось открыть картинку «' + name + '» — добавлена карточкой файла');
+          items.push(fileCardItem(file));
+        }
+      } else {
+        items.push(fileCardItem(file));
+      }
+    }
+    if (!items.length) return;
+    layoutGrid(items, base);
+    addItemsBatch(items, before);
+  }
+
+  function extractUrlsFromText(text) {
+    const out = [];
+    for (const line of String(text || '').replace(/\r/g, '').split('\n')) {
+      const s = line.trim();
+      if (!s || s.length > 2000) continue;
+      const u = normalizeUrl(s);
+      if (u) out.push(u);
+    }
+    return out;
+  }
+  function parseHtmlFragment(html) {
+    const out = { imgs: [], links: [] };
+    if (!html || typeof DOMParser === 'undefined') return out;
+    let doc;
+    try { doc = new DOMParser().parseFromString(String(html), 'text/html'); } catch (_) { return out; }
+    const seen = new Set();
+    for (const img of Array.from(doc.querySelectorAll('img'))) {
+      const src = (img.getAttribute('src') || '').trim();
+      if (!src || seen.has(src)) continue;
+      if (/^data:image\/svg/i.test(src)) continue;
+      if (!/^data:image\//i.test(src) && !/^https?:\/\//i.test(src) && !src.startsWith('//')) continue;
+      seen.add(src);
+      out.imgs.push(src);
+      if (out.imgs.length >= 4) break;
+    }
+    for (const a of Array.from(doc.querySelectorAll('a[href]'))) {
+      const href = (a.getAttribute('href') || '').trim();
+      if (!href) continue;
+      let abs;
+      try { abs = new URL(href, document.baseURI).href; } catch (_) { continue; }
+      const u = normalizeUrl(abs);
+      if (!u) continue;
+      const title = (a.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 80);
+      out.links.push({ url: u, title });
+      if (out.links.length >= 6) break;
+    }
+    return out;
+  }
+
+  async function fetchImageBlob(url) {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 4500);
+    try {
+      const res = await fetch(url, { mode: 'cors', credentials: 'omit', signal: ctrl.signal, referrerPolicy: 'no-referrer' });
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      const blob = await res.blob();
+      if (!blob.size) throw new Error('Пустой ответ');
+      if (blob.size > 60 * 1024 * 1024) throw new Error('Слишком большая картинка');
+      const type = (blob.type || '').toLowerCase();
+      if (type && !/^image\//.test(type)) throw new Error('Ответ — не картинка');
+      if (/svg|gif/.test(type)) throw new Error('Формат не поддерживается');
+      return blob;
+    } finally { clearTimeout(timer); }
+  }
+
+  async function dataURLToBlob(dataUrl) {
+    const s = String(dataUrl || '');
+    const m = /^data:([^;,]{0,80})(;base64)?,(.*)$/s.exec(s);
+    if (!m) throw new Error('Неверный data URL');
+    if (s.length > 45 * 1024 * 1024) throw new Error('Слишком большие данные');
+    if (m[2]) {
+      const bin = atob(m[3]);
+      const arr = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+      return new Blob([arr], { type: m[1] || 'application/octet-stream' });
+    }
+    return new Blob([decodeURIComponent(m[3])], { type: m[1] || 'text/plain' });
+  }
+
+  async function importPayload(payload, base) {
+    if (S.editing) finishEdit({ cancel: false });
+    const html = payload.html || '', text = payload.text || '', uri = payload.uri || '';
+    if (!html && !text && !uri) return [];
+    const parsed = parseHtmlFragment(html);
+    const before = snapshot();
+    const items = [];
+    let linkUsed = false;
+    const imgUrls = parsed.imgs.slice(0, 4);
+    for (const src of imgUrls) {
+      try {
+        let blob;
+        if (/^data:/i.test(src)) blob = await dataURLToBlob(src);
+        else {
+          let abs = src;
+          if (abs.startsWith('//')) abs = location.protocol + abs;
+          else if (!/^https?:\/\//i.test(abs)) abs = new URL(abs, document.baseURI).href;
+          blob = await fetchImageBlob(abs);
+        }
+        items.push(await importImageBlobItem(blob, { x: 0, y: 0 }, 'Картинка'));
+      } catch (err) {
+        const u = normalizeUrl(src);
+        if (u) {
+          items.push({ id: uid('i'), type: 'link', x: 0, y: 0, w: 300, h: 104, rot: 0, url: u, title: '', tone: 'chalk' });
+          linkUsed = true;
+        }
+      }
+    }
+    const imgImported = items.some(i => i.type === 'image');
+    if (!imgImported && !linkUsed) {
+      const candidates = [];
+      for (const a of parsed.links) candidates.push({ url: a.url, title: a.title });
+      if (uri) {
+        for (const line of uri.split(/\r?\n/)) {
+          const s = line.trim();
+          if (s && !s.startsWith('#')) { const u = normalizeUrl(s); if (u) candidates.push({ url: u, title: '' }); }
+        }
+      }
+      if (!candidates.length && text) for (const u of extractUrlsFromText(text)) candidates.push({ url: u, title: '' });
+      const seen = new Set();
+      let added = 0;
+      for (const c of candidates) {
+        if (!c.url || seen.has(c.url) || added >= 3) continue;
+        seen.add(c.url);
+        items.push({ id: uid('i'), type: 'link', x: 0, y: 0, w: 300, h: 104, rot: 0, url: c.url, title: cleanTitle(c.title, c.url), tone: 'chalk' });
+        added++;
+      }
+    }
+    if (!items.length) {
+      let noteText = text;
+      if (!noteText && html) {
+        try { noteText = new DOMParser().parseFromString(String(html), 'text/html').body.textContent || ''; } catch (_) { noteText = ''; }
+      }
+      noteText = String(noteText || '').replace(/\r\n?/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+      if (noteText) {
+        if (noteText.length > 8000) noteText = noteText.slice(0, 8000);
+        items.push({ id: uid('i'), type: 'note', x: 0, y: 0, w: 252, h: 180, rot: 0, text: noteText, tone: 'sand', size: 'm' });
+      }
+    }
+    if (!items.length) {
+      if (imgUrls.length) toast('Не удалось загрузить картинку: сайт запрещает загрузку. Сохраните её или перетащите файлом.');
+      return [];
+    }
+    layoutGrid(items, base);
+    addItemsBatch(items, before);
+    const note = items.find(i => i.type === 'note');
+    if (note) fitNoteHeight(note);
+    return items;
+  }
+
+  function onPaste(e) {
+    const t = e.target;
+    if (isTypingTarget(t)) return;
+    if (document.querySelector('dialog[open]') || S.shelfOpen || !S.board) return;
+    const cd = e.clipboardData;
+    if (!cd) return;
+    const files = [];
+    for (const item of Array.from(cd.items || [])) {
+      if (item.kind === 'file') {
+        const f = item.getAsFile();
+        if (f) files.push(f);
+      }
+    }
+    if (files.length) {
+      e.preventDefault();
+      addFiles(files, nextSpawn(0.5)).catch(err => { console.warn('Кнопка: вставка файлов не удалась', err); toast('Не удалось вставить файлы'); });
+      return;
+    }
+    const html = cd.getData('text/html') || '';
+    const text = cd.getData('text/plain') || '';
+    const uri = cd.getData('text/uri-list') || '';
+    if (!html && !text && !uri) return;
+    e.preventDefault();
+    importPayload({ html, text, uri }, nextSpawn(0.5)).catch(err => { console.warn('Кнопка: вставка не удалась', err); toast('Не удалось вставить содержимое буфера'); });
+  }
+
+  // ---------- Перетаскивание извне ----------
+  let dragDepth = 0;
+  function showDropVeil() {
+    els.dropVeil.classList.add('is-on');
+    els.dropVeil.setAttribute('aria-hidden', 'false');
+  }
+  function hideDropVeil() {
+    dragDepth = 0;
+    els.dropVeil.classList.remove('is-on');
+    els.dropVeil.setAttribute('aria-hidden', 'true');
+  }
+  function dragTypes(e) {
+    const dt = e.dataTransfer;
+    if (!dt) return [];
+    return Array.from(dt.types || []);
+  }
+  function canAcceptDrag(e) {
+    if (document.querySelector('dialog[open]') || S.shelfOpen) return false;
+    const types = dragTypes(e);
+    return types.includes('Files') || types.includes('text/html') || types.includes('text/uri-list') || types.includes('text/plain');
+  }
+  function dragInsideEditor(e) {
+    return !!(S.editing && e.target && e.target.closest && e.target.closest('.item.is-editing'));
+  }
+  function dropWorldPoint(sx, sy) {
+    const mobile = mqMobile.matches;
+    const x = clamp(sx, 12, window.innerWidth - 12);
+    const y = mobile ? clamp(sy, 62, window.innerHeight - 160) : clamp(sy, 70, window.innerHeight - 90);
+    const p = screenToWorld(x, y);
+    return { x: round1(p.x), y: round1(p.y) };
+  }
+  function onDragEnter(e) {
+    if (!canAcceptDrag(e)) return;
+    if (dragTypes(e).includes('Files')) {
+      if (dragInsideEditor(e)) return;
+      dragDepth++;
+      showDropVeil();
+    }
+  }
+  function onDragOver(e) {
+    if (!canAcceptDrag(e)) return;
+    const dt = e.dataTransfer;
+    if (dragTypes(e).includes('Files')) {
+      if (dragInsideEditor(e)) return;
+      e.preventDefault();
+      dt.dropEffect = 'copy';
+      showDropVeil();
+    } else {
+      if (dragInsideEditor(e)) return;
+      e.preventDefault();
+      dt.dropEffect = 'copy';
+    }
+  }
+  function onDragLeave(e) {
+    if (!e.relatedTarget) { hideDropVeil(); return; }
+    if (dragDepth > 0) { dragDepth--; if (dragDepth === 0) hideDropVeil(); }
+  }
+  function onDragEnd() { hideDropVeil(); }
+  function onDrop(e) {
+    const accepted = canAcceptDrag(e);
+    const insideEditor = dragInsideEditor(e);
+    const dt = e.dataTransfer;
+    hideDropVeil();
+    if (!accepted || !dt) return;
+    const files = Array.from(dt.files || []);
+    if (insideEditor && !files.length) return; // пусть браузер вставит текст в редактируемый объект
+    const base = dropWorldPoint(e.clientX, e.clientY);
+    if (files.length) {
+      e.preventDefault();
+      if (S.editing) finishEdit({ cancel: false });
+      addFiles(files, base).catch(err => { console.warn('Кнопка: перетаскивание файлов не удалось', err); toast('Не удалось добавить файлы'); });
+      return;
+    }
+    const html = dt.getData('text/html') || '';
+    const text = dt.getData('text/plain') || '';
+    const uri = dt.getData('text/uri-list') || '';
+    if (!html && !text && !uri) return;
+    e.preventDefault();
+    importPayload({ html, text, uri }, base).catch(err => { console.warn('Кнопка: перетаскивание не удалось', err); toast('Не удалось добавить содержимое'); });
+  }
+
+  // ---------- Доски и полка ----------
+  function makeBoard(name = 'Моя доска', bg = 'dots') {
+    const now = Date.now();
+    return { id: uid('b'), name, bg, items: [], createdAt: now, updatedAt: now };
+  }
+  const dateFmt = new Intl.DateTimeFormat('ru-RU', { day: 'numeric', month: 'short' });
+  function formatBoardDate(ts) {
+    const d = new Date(ts || Date.now());
+    const now = new Date();
+    if (d.toDateString() === now.toDateString()) return 'сегодня';
+    const y = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+    if (d.toDateString() === y.toDateString()) return 'вчера';
+    return dateFmt.format(d).replace('.', '');
+  }
+  function thumbHTML(board) {
+    const items = board.items || [];
+    if (!items.length) return '<span class="thumb" aria-hidden="true"><span class="thumb-empty"></span></span>';
+    const bb = bboxOfItems(items);
+    const pad = 10;
+    const bw = Math.max(1, bb.w + pad * 2), bh = Math.max(1, bb.h + pad * 2);
+    const scale = Math.min(82 / bw, 54 / bh);
+    const offX = (82 - bw * scale) / 2, offY = (54 - bh * scale) / 2;
+    let html = '';
+    for (const it of items.slice(0, 16)) {
+      const b = itemAABB(it);
+      const l = offX + (b.minX - bb.minX + pad) * scale;
+      const t = offY + (b.minY - bb.minY + pad) * scale;
+      const w = Math.max(2.5, (b.maxX - b.minX) * scale);
+      const h = Math.max(2.5, (b.maxY - b.minY) * scale);
+      let style = 'background:#9a958c;';
+      if (it.type === 'image') {
+        const a = S.assets.get(it.assetId);
+        style = (a && a.url)
+          ? `background-image:url(${escHtml(a.url)});background-size:cover;background-position:center;background-color:#b7b1a6;`
+          : 'background:#c3bdb2;';
+      } else if (it.type === 'note') style = `background:${PAPER[it.tone] || PAPER.sand};`;
+      else if (it.type === 'swatch') style = `background:${normHex(it.color)};`;
+      else if (it.type === 'text') style = 'background:rgba(140,133,122,.55);';
+      else if (it.type === 'link') style = `background:${it.tone === 'graphite' ? '#33373a' : it.tone === 'coral' ? '#efb7a4' : '#d8cfbf'};`;
+      html += `<span class="thumb-i" style="left:${l.toFixed(1)}px;top:${t.toFixed(1)}px;width:${w.toFixed(1)}px;height:${h.toFixed(1)}px;${style}"></span>`;
+    }
+    return `<span class="thumb" aria-hidden="true">${html}</span>`;
+  }
+
+  function renderShelf() {
+    if (!S.board) return;
+    const list = S.boards.slice().sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0) || (b.createdAt || 0) - (a.createdAt || 0));
+    const parts = [];
+    for (const b of list) {
+      const n = (b.items || []).length;
+      const cur = S.board.id === b.id;
+      const name = (b.name && b.name.trim()) ? b.name.trim() : 'Без названия';
+      const meta = pluralText(n, ['предмет', 'предмета', 'предметов']) + ' · ' + formatBoardDate(b.updatedAt || b.createdAt);
+      parts.push(`<div class="shelf-card${cur ? ' is-current' : ''}" role="listitem">
+        <button class="shelf-open" type="button" data-open-board="${escHtml(b.id)}"${cur ? ' aria-current="true"' : ''}>
+          ${thumbHTML(b)}
+          <span class="shelf-info"><span class="shelf-name">${escHtml(name)}</span><span class="shelf-meta">${escHtml(meta)}</span></span>
+        </button>
+        <button class="shelf-del ib danger" type="button" data-del-board="${escHtml(b.id)}" aria-label="Удалить доску «${escHtml(name)}»" title="Удалить доску">${icon('trash')}</button>
+      </div>`);
+    }
+    els.shelfList.innerHTML = parts.join('');
+    els.shelfList.setAttribute('role', 'list');
+  }
+
+  function focusShelf() {
+    setTimeout(() => {
+      if (!S.shelfOpen) return;
+      const first = els.shelfList.querySelector('.shelf-open') || els.shelfClose;
+      try { first.focus({ preventScroll: true }); } catch (_) {}
+    }, 20);
+  }
+  function openShelf() {
+    if (S.shelfOpen || !S.board) return;
+    if (S.editing) finishEdit({ cancel: false });
+    closeExportMenu(false);
+    S.shelfOpen = true;
+    renderShelf();
+    els.shelf.classList.add('is-open');
+    els.scrim.classList.add('is-on');
+    els.shelf.removeAttribute('inert');
+    els.shelf.setAttribute('aria-hidden', 'false');
+    els.shelfBtn.setAttribute('aria-expanded', 'true');
+    try { els.shelfClose.focus({ preventScroll: true }); } catch (_) {}
+  }
+  function closeShelf(refocus = false) {
+    if (!S.shelfOpen) return;
+    S.shelfOpen = false;
+    els.shelf.classList.remove('is-open');
+    els.scrim.classList.remove('is-on');
+    els.shelf.setAttribute('inert', '');
+    els.shelf.setAttribute('aria-hidden', 'true');
+    els.shelfBtn.setAttribute('aria-expanded', 'false');
+    if (refocus) { try { els.shelfBtn.focus({ preventScroll: true }); } catch (_) {} }
+  }
+
+  async function loadBoard(id, opts = {}) {
+    const target = S.boards.find(b => b.id === id);
+    if (!target) return false;
+    if (!S.board || S.board.id !== id) {
+      if (S.editing) finishEdit({ cancel: false });
+      if (S.board) { try { await flushSave(); } catch (_) {} }
+      S.board = target;
+    }
+    S.undo = [];
+    S.redo = [];
+    S.selection.clear();
+    S.lastClick = null;
+    S.editing = null;
+    S.colorEditBefore = null;
+    S.nudgeActive = false;
+    clearTimeout(S.nudgeTimer);
+    S.cascade = 0;
+    S.gesture = null;
+    els.marquee.hidden = true;
+    els.board.classList.remove('is-panning');
+    els.title.value = S.board.name || '';
+    updateHistoryUI();
+    renderItems();
+    applyBg();
+    fitView();
+    renderInspector();
+    updateEmpty();
+    updateCount();
+    if (!S.idbFailed && S.db) {
+      try { await idbPut('meta', { key: 'lastBoardId', value: S.board.id }); } catch (_) {}
+    }
+    setStatus(S.idbFailed ? 'error' : 'saved');
+    if (opts.focusTitle) {
+      try { els.title.focus({ preventScroll: true }); els.title.select(); } catch (_) {}
+    }
+    return true;
+  }
+
+  async function createNewBoard() {
+    if (S.editing) finishEdit({ cancel: false });
+    try { await flushSave(); } catch (_) {}
+    const nb = makeBoard('Новая доска');
+    S.boards.push(nb);
+    if (S.db && !S.idbFailed) { try { await idbPut('boards', nb); } catch (err) { console.warn('Кнопка: не удалось сохранить новую доску', err); } }
+    closeShelf(false);
+    await loadBoard(nb.id, { focusTitle: true });
+    return nb;
+  }
+
+  async function deleteBoard(id) {
+    const idx = S.boards.findIndex(b => b.id === id);
+    if (idx < 0) return false;
+    const wasCurrent = !!(S.board && S.board.id === id);
+    if (wasCurrent && S.editing) finishEdit({ cancel: false });
+    S.boards.splice(idx, 1);
+    if (S.db && !S.idbFailed) {
+      try { await idbDelete('boards', id); } catch (err) { console.warn('Кнопка: не удалось удалить доску из хранилища', err); }
+    }
+    if (wasCurrent) {
+      if (S.boards.length) {
+        const next = S.boards.slice().sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))[0];
+        S.board = null;
+        await loadBoard(next.id);
+      } else {
+        const nb = makeBoard('Моя доска');
+        S.boards.push(nb);
+        if (S.db && !S.idbFailed) { try { await idbPut('boards', nb); } catch (_) {} }
+        S.board = null;
+        await loadBoard(nb.id);
+      }
+    }
+    if (S.shelfOpen) { renderShelf(); focusShelf(); }
+    return true;
+  }
+
+  async function onShelfClick(e) {
+    const del = e.target.closest ? e.target.closest('[data-del-board]') : null;
+    if (del) {
+      e.stopPropagation();
+      const id = del.dataset.delBoard;
+      const b = S.boards.find(x => x.id === id);
+      if (!b) return;
+      const name = (b.name && b.name.trim()) ? b.name.trim() : 'Без названия';
+      const n = (b.items || []).length;
+      const what = n ? `Доска «${name}» и все её предметы (${pluralText(n, ['предмет', 'предмета', 'предметов'])}) будут удалены с этого компьютера.` : `Пустая доска «${name}» будет удалена с этого компьютера.`;
+      const ok = await askConfirm({
+        title: 'Удалить доску?',
+        text: what + ' Отменить это будет нельзя.',
+        okLabel: 'Удалить доску', cancelLabel: 'Оставить',
+      });
+      if (!ok) return;
+      await deleteBoard(id);
+      return;
+    }
+    const op = e.target.closest ? e.target.closest('[data-open-board]') : null;
+    if (op) {
+      const id = op.dataset.openBoard;
+      if (id === S.board.id) { closeShelf(true); return; }
+      closeShelf(true);
+      await loadBoard(id);
+    }
+  }
+
+  // ---------- Файлы: чтение и скачивание ----------
+  function readFileAsText(file) {
+    return new Promise((res, rej) => {
+      const fr = new FileReader();
+      fr.onload = () => res(String(fr.result || ''));
+      fr.onerror = () => rej(fr.error || new Error('Не удалось прочитать файл'));
+      fr.readAsText(file);
+    });
+  }
+  function blobToDataURL(blob) {
+    return new Promise((res, rej) => {
+      const fr = new FileReader();
+      fr.onload = () => res(String(fr.result || ''));
+      fr.onerror = () => rej(fr.error || new Error('Не удалось прочитать данные'));
+      fr.readAsDataURL(blob);
+    });
+  }
+  function downloadBlob(blob, filename) {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    a.rel = 'noopener';
+    a.style.display = 'none';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => { try { URL.revokeObjectURL(url); } catch (_) {} }, 10000);
+  }
+  function loadImageEl(url) {
+    return new Promise((res, rej) => {
+      const im = new Image();
+      im.onload = () => res(im);
+      im.onerror = () => rej(new Error('Не удалось загрузить картинку'));
+      im.src = url;
+    });
+  }
+
+  // ---------- Экспорт .knopka ----------
+  async function exportBoardFile() {
+    if (S.exporting) return;
+    if (S.editing) finishEdit({ cancel: false });
+    S.exporting = true;
+    try {
+      const board = { name: S.board.name || '', bg: BGS[S.board.bg] ? S.board.bg : 'dots', items: clone(S.board.items) };
+      const used = new Set();
+      for (const it of board.items) if (it.type === 'image' && it.assetId) used.add(it.assetId);
+      const assets = {};
+      for (const id of used) {
+        const a = S.assets.get(id);
+        if (!a || !a.blob) continue;
+        try { assets[id] = await blobToDataURL(a.blob); }
+        catch (err) { console.warn('Кнопка: не удалось выгрузить картинку', err); }
+      }
+      const doc = { format: 'knopka-board', version: 1, exportedAt: new Date().toISOString(), board, assets };
+      const blob = new Blob([JSON.stringify(doc)], { type: 'application/json' });
+      const fname = safeFileName(board.name) + '.knopka';
+      downloadBlob(blob, fname);
+      toast('Файл доски сохранён: ' + fname);
+    } catch (err) {
+      console.warn('Кнопка: экспорт файла не удался', err);
+      toast('Не удалось сохранить файл доски');
+    } finally { S.exporting = false; }
+  }
+
+  // ---------- Импорт .knopka ----------
+  function impNum(v, def, min, max) {
+    const n = typeof v === 'number' ? v : Number(v);
+    return Number.isFinite(n) ? clamp(n, min, max) : def;
+  }
+  function impGeom(raw, type, defW, defH) {
+    const min = MIN[type] || [20, 20];
+    return {
+      x: Math.round(impNum(raw.x, 0, -1e6, 1e6) * 10) / 10,
+      y: Math.round(impNum(raw.y, 0, -1e6, 1e6) * 10) / 10,
+      w: Math.round(impNum(raw.w, defW, min[0], 6000) * 10) / 10,
+      h: Math.round(impNum(raw.h, defH, min[1], 6000) * 10) / 10,
+      rot: round1(normRot(impNum(raw.rot, 0, -1e5, 1e5))),
+    };
+  }
+  async function sanitizeImportedItem(raw, assetsIn, cache, budget) {
+    if (!raw || typeof raw !== 'object') return null;
+    const type = String(raw.type || '');
+    if (type === 'image') {
+      const oldId = String(raw.assetId || '');
+      if (!oldId) return null;
+      let newId = cache.has(oldId) ? cache.get(oldId) : undefined;
+      if (newId === undefined) {
+        newId = null;
+        const dataUrl = assetsIn[oldId];
+        if (typeof dataUrl === 'string' && /^data:image\//i.test(dataUrl) && dataUrl.length <= 60 * 1024 * 1024) {
+          try {
+            const blob = await dataURLToBlob(dataUrl);
+            if (!/^image\//i.test(blob.type) || /svg|gif/i.test(blob.type)) throw new Error('Формат не поддерживается');
+            if (budget.bytes + blob.size > budget.limit) throw new Error('Слишком много картинок');
+            budget.bytes += blob.size;
+            const p = await prepareImageBlob(blob);
+            const rec = await storeAsset(p.blob, p.type, 'импорт', p.width, p.height);
+            newId = rec.id;
+          } catch (err) {
+            console.warn('Кнопка: картинка из файла пропущена', err);
+            newId = null;
+          }
+        }
+        cache.set(oldId, newId);
+      }
+      if (!newId) return null;
+      return { id: uid('i'), type, ...impGeom(raw, 'image', 240, 180), assetId: newId, bezel: BEZELS[raw.bezel] ? raw.bezel : 'thin' };
+    }
+    if (type === 'note') {
+      return {
+        id: uid('i'), type, ...impGeom(raw, 'note', 252, 180),
+        text: String(raw.text == null ? '' : raw.text).replace(/\r\n?/g, '\n').slice(0, 8000),
+        tone: PAPER[raw.tone] ? raw.tone : 'sand', size: NOTE_SIZES[raw.size] ? raw.size : 'm',
+      };
+    }
+    if (type === 'text') {
+      return {
+        id: uid('i'), type, ...impGeom(raw, 'text', 200, 30),
+        text: String(raw.text == null ? '' : raw.text).replace(/\r\n?/g, '\n').slice(0, 4000),
+        font: FONTS[raw.font] ? raw.font : 'sans', size: TEXT_SIZES[raw.size] ? raw.size : 'm',
+        color: TEXT_COLORS[raw.color] ? raw.color : 'ink',
+      };
+    }
+    if (type === 'link') {
+      const url = normalizeUrl(raw.url);
+      if (!url) return null;
+      return {
+        id: uid('i'), type, ...impGeom(raw, 'link', 300, 104),
+        url, title: cleanTitle(String(raw.title == null ? '' : raw.title), url), tone: LINK_TONES[raw.tone] ? raw.tone : 'chalk',
+      };
+    }
+    if (type === 'swatch') {
+      const c = String(raw.color || '').trim();
+      const color = /^#[0-9a-f]{6}$/i.test(c) ? c.toLowerCase() : (/^#[0-9a-f]{3}$/i.test(c) ? normHex(c) : '');
+      if (!color) return null;
+      return {
+        id: uid('i'), type, ...impGeom(raw, 'swatch', 136, 166),
+        color, label: String(raw.label == null ? '' : raw.label).replace(/\s+/g, ' ').trim().slice(0, 24),
+      };
+    }
+    if (type === 'file') {
+      const name = String(raw.name == null ? '' : raw.name).replace(/[\u0000-\u001f]/g, ' ').trim().slice(0, 180) || 'Файл';
+      const ext = /^[a-z0-9]{1,6}$/i.test(String(raw.ext || '')) ? String(raw.ext).toUpperCase() : extOf(name, '');
+      return { id: uid('i'), type, ...impGeom(raw, 'file', 252, 90), name, ext, size: Math.round(impNum(raw.size, 0, 0, 1e15)) };
+    }
+    return null;
+  }
+
+  async function importBoardFile(file) {
+    if (!file) return false;
+    if (file.size > 150 * 1024 * 1024) { toast('Файл больше 150 МБ — слишком большой для импорта'); return false; }
+    try {
+      let doc;
+      try { doc = JSON.parse(await readFileAsText(file)); }
+      catch (_) { throw new Error('Файл повреждён или это не доска .knopka'); }
+      if (!doc || doc.format !== 'knopka-board' || !doc.board || typeof doc.board !== 'object' || !Array.isArray(doc.board.items)) {
+        throw new Error('Это не файл доски .knopka');
+      }
+      if (Number(doc.version) !== 1) throw new Error('Файл создан другой версией Кнопки — обновите приложение');
+      if (S.editing) finishEdit({ cancel: false });
+      const rb = doc.board;
+      const assetsIn = (doc.assets && typeof doc.assets === 'object' && !Array.isArray(doc.assets)) ? doc.assets : {};
+      const cache = new Map();
+      const budget = { bytes: 0, limit: 260 * 1024 * 1024 };
+      const rawItems = rb.items.slice(0, 1000);
+      let skipped = Math.max(0, rb.items.length - rawItems.length);
+      const items = [];
+      for (const raw of rawItems) {
+        let it = null;
+        try { it = await sanitizeImportedItem(raw, assetsIn, cache, budget); }
+        catch (err) { console.warn('Кнопка: предмет из файла пропущен', err); }
+        if (it) items.push(it); else skipped++;
+      }
+      const name = String(rb.name == null ? '' : rb.name).replace(/\s+/g, ' ').trim().slice(0, 60) || 'Импортированная доска';
+      const nb = { id: uid('b'), name, bg: BGS[rb.bg] ? rb.bg : 'dots', items, createdAt: Date.now(), updatedAt: Date.now() };
+      try { await flushSave(); } catch (_) {}
+      S.boards.push(nb);
+      let saveFailed = false;
+      if (S.db && !S.idbFailed) {
+        try { await idbPut('boards', nb); } catch (err) { saveFailed = true; console.warn('Кнопка: импортированная доска не сохранилась', err); }
+      }
+      closeShelf(false);
+      closeExportMenu(false);
+      await loadBoard(nb.id);
+      for (const it of S.board.items) {
+        if (it.type === 'note') fitNoteHeight(it);
+        else if (it.type === 'text') { fitTextHeight(it); const el = itemEl(it.id); if (el) setGeom(el, it); }
+      }
+      scheduleSave();
+      const n = items.length;
+      if (skipped > 0 && n === 0) toast('Доска импортирована, но её предметы не удалось прочитать');
+      else if (skipped > 0) toast('Доска импортирована: ' + pluralText(n, ['предмет', 'предмета', 'предметов']) + ', пропущено ' + skipped);
+      else toast('Доска импортирована: ' + pluralText(n, ['предмет', 'предмета', 'предметов']));
+      if (saveFailed) toast('Доска открыта, но не сохранилась: возможно, закончилось место в хранилище');
+      return true;
+    } catch (err) {
+      console.warn('Кнопка: импорт не удался', err);
+      const msg = err && err.message && /^[А-Яа-яЁё]/.test(err.message) ? err.message : 'Не удалось открыть файл доски';
+      toast(msg);
+      return false;
+    }
+  }
+
+  // ---------- Экспорт PNG ----------
+  Object.assign(LINK_PALETTE, {
+    chalk: { bg1: '#fbf8f2', bg2: '#eae4d9', ink: '#241f1a', soft: '#766e62', edge: '#bbb3a6', edge2: '#948c7f', hi: 'rgba(255,255,255,.85)', line: 'rgba(50,40,25,.18)', bottom: 'rgba(50,40,25,.10)' },
+    graphite: { bg1: '#3c4044', bg2: '#26292c', ink: '#f0ece5', soft: '#a39d93', edge: '#0d0f10', edge2: '#050606', hi: 'rgba(255,255,255,.18)', line: 'rgba(0,0,0,.42)', bottom: 'rgba(0,0,0,.30)' },
+    coral: { bg1: '#ffe7df', bg2: '#f2c7b8', ink: '#3a1e17', soft: '#965b4a', edge: '#c79281', edge2: '#9f6b5a', hi: 'rgba(255,255,255,.62)', line: 'rgba(100,40,20,.2)', bottom: 'rgba(100,40,20,.14)' },
+  });
+  const CV_UI = 'Inter, system-ui, -apple-system, "Segoe UI", sans-serif';
+
+  function parseCssColor(s) {
+    s = String(s || '').trim();
+    let m = /^#([0-9a-f]{6})$/i.exec(s);
+    if (m) { const n = parseInt(m[1], 16); return { r: (n >> 16) & 255, g: (n >> 8) & 255, b: n & 255, a: 1 }; }
+    m = /^#([0-9a-f]{3})$/i.exec(s);
+    if (m) return { r: parseInt(m[1][0] + m[1][0], 16), g: parseInt(m[1][1] + m[1][1], 16), b: parseInt(m[1][2] + m[1][2], 16), a: 1 };
+    m = /^rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)(?:[,\s/]+([\d.]+%?))?\s*\)$/i.exec(s);
+    if (m) {
+      let a = 1;
+      if (m[4] != null) a = m[4].endsWith('%') ? parseFloat(m[4]) / 100 : parseFloat(m[4]);
+      return { r: +m[1], g: +m[2], b: +m[3], a: clamp(Number.isFinite(a) ? a : 1, 0, 1) };
+    }
+    return { r: 0, g: 0, b: 0, a: 1 };
+  }
+  function cvMix(a, b, t) {
+    const ca = typeof a === 'string' ? parseCssColor(a) : a;
+    const cb = typeof b === 'string' ? parseCssColor(b) : b;
+    const r = Math.round(ca.r + (cb.r - ca.r) * t), g = Math.round(ca.g + (cb.g - ca.g) * t), bl = Math.round(ca.b + (cb.b - ca.b) * t);
+    const al = ca.a + (cb.a - ca.a) * t;
+    return al >= 0.999 ? `rgb(${r}, ${g}, ${bl})` : `rgba(${r}, ${g}, ${bl}, ${al.toFixed(3)})`;
+  }
+  function cvAlpha(color, a) {
+    const c = typeof color === 'string' ? parseCssColor(color) : color;
+    return `rgba(${Math.round(c.r)}, ${Math.round(c.g)}, ${Math.round(c.b)}, ${clamp(a * c.a, 0, 1).toFixed(3)})`;
+  }
+  function cvRR(ctx, x, y, w, h, r) {
+    r = Math.max(0, Math.min(r, w / 2, h / 2));
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.arcTo(x + w, y, x + w, y + h, r);
+    ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r);
+    ctx.arcTo(x, y, x + w, y, r);
+    ctx.closePath();
+  }
+  function cvFillRR(ctx, x, y, w, h, r, fill) {
+    if (w <= 0 || h <= 0) return;
+    cvRR(ctx, x, y, w, h, r); ctx.fillStyle = fill; ctx.fill();
+  }
+  function cvStrokeRR(ctx, x, y, w, h, r, stroke, lw) {
+    if (w <= 0 || h <= 0) return;
+    cvRR(ctx, x, y, w, h, r); ctx.strokeStyle = stroke; ctx.lineWidth = lw || 1; ctx.stroke();
+  }
+  function cvShape(ctx, x, y, w, h, r, fill, shadow) {
+    ctx.save();
+    if (shadow) {
+      ctx.shadowColor = shadow.c || 'rgba(30,24,15,.34)';
+      ctx.shadowBlur = shadow.blur == null ? 14 : shadow.blur;
+      ctx.shadowOffsetX = 0;
+      ctx.shadowOffsetY = shadow.oy == null ? 8 : shadow.oy;
+    }
+    cvFillRR(ctx, x, y, w, h, r, fill);
+    ctx.restore();
+  }
+  function cvLinGrad(ctx, x, y, w, h, deg, stops) {
+    const th = deg * Math.PI / 180, dx = Math.sin(th), dy = -Math.cos(th);
+    const len = (Math.abs(dx) * w + Math.abs(dy) * h) / 2;
+    const cx = x + w / 2, cy = y + h / 2;
+    const g = ctx.createLinearGradient(cx - dx * len, cy - dy * len, cx + dx * len, cy + dy * len);
+    for (const s of stops) g.addColorStop(s[0], s[1]);
+    return g;
+  }
+  function cvTrack(ctx, px) { try { ctx.letterSpacing = px ? px.toFixed(3) + 'px' : '0px'; } catch (_) {} }
+  function cvFont(ctx, weight, px, family) {
+    ctx.font = weight + ' ' + px + 'px ' + (family || CV_UI);
+    cvTrack(ctx, 0);
+  }
+
+  function drawCardBase(ctx, x, y, w, h, r, o) {
+    const lip1 = o.lip1 == null ? 2 : o.lip1, lip2 = o.lip2 == null ? 4 : o.lip2;
+    const hasEdge = !!(o.edge2 || o.edge1);
+    if (o.edge2) cvShape(ctx, x, y + lip2, w, h, r, o.edge2, o.shadow || null);
+    if (o.edge1) cvShape(ctx, x, y + lip1, w, h, r, o.edge1, null);
+    cvShape(ctx, x, y, w, h, r, o.face, hasEdge ? null : (o.shadow || null));
+    if (o.hi) {
+      ctx.save(); ctx.strokeStyle = o.hi; ctx.lineWidth = o.hiW || 1.5; ctx.lineCap = 'round';
+      ctx.beginPath(); ctx.moveTo(x + r, y + 1.3); ctx.lineTo(x + w - r, y + 1.3); ctx.stroke(); ctx.restore();
+    }
+    if (o.bottom) {
+      ctx.save(); ctx.strokeStyle = o.bottom; ctx.lineWidth = 1.5; ctx.lineCap = 'round';
+      ctx.beginPath(); ctx.moveTo(x + r, y + h - 1.7); ctx.lineTo(x + w - r, y + h - 1.7); ctx.stroke(); ctx.restore();
+    }
+    if (o.line) cvStrokeRR(ctx, x + .5, y + .5, w - 1, h - 1, Math.max(0, r - .5), o.line, 1);
+  }
+
+  function drawCoverImage(ctx, img, x, y, w, h, radius, tok, rim) {
+    const r = Math.min(radius, w / 2, h / 2);
+    if (!img || !img.naturalWidth) {
+      cvFillRR(ctx, x, y, w, h, r, tok.well);
+      cvStrokeRR(ctx, x + .5, y + .5, w - 1, h - 1, Math.max(0, r - .5), 'rgba(0,0,0,.22)', 1);
+      const fs = clamp(Math.min(w, h) * 0.1, 9, 12);
+      ctx.save(); cvRR(ctx, x, y, w, h, r); ctx.clip();
+      cvFont(ctx, 600, fs); ctx.fillStyle = tok.ink3; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText('Картинка не найдена', x + w / 2, y + h / 2);
+      ctx.restore();
+      return;
+    }
+    const nw = img.naturalWidth || img.width, nh = img.naturalHeight || img.height;
+    if (nw > 0 && nh > 0) {
+      const sr = nw / nh, dr = w / h;
+      let sx = 0, sy = 0, sw = nw, sh = nh;
+      if (sr > dr) { sw = nh * dr; sx = (nw - sw) / 2; } else { sh = nw / dr; sy = (nh - sh) / 2; }
+      ctx.save(); cvRR(ctx, x, y, w, h, r); ctx.clip();
+      try { ctx.drawImage(img, sx, sy, sw, sh, x, y, w, h); } catch (_) {}
+      const top = Math.min(h, 10);
+      const g = ctx.createLinearGradient(0, y, 0, y + top);
+      g.addColorStop(0, 'rgba(0,0,0,.30)'); g.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = g; ctx.fillRect(x, y, w, top);
+      ctx.restore();
+    }
+    cvStrokeRR(ctx, x + .5, y + .5, w - 1, h - 1, Math.max(0, r - .5), rim || 'rgba(0,0,0,.35)', 1);
+  }
+
+  function wrapCanvasLines(text, maxW, measure) {
+    const out = [];
+    const paras = String(text == null ? '' : text).split(/\r\n?|\n/);
+    maxW = Math.max(4, maxW);
+    for (const para of paras) {
+      if (!para) { out.push(''); continue; }
+      const words = para.split(' ');
+      let line = '';
+      for (const word of words) {
+        if (line && measure(line + ' ' + word) <= maxW) { line += ' ' + word; continue; }
+        if (measure(word) <= maxW) {
+          if (line) out.push(line);
+          line = word;
+          continue;
+        }
+        if (line) { out.push(line); line = ''; }
+        let chunk = '';
+        for (const ch of Array.from(word)) {
+          if (chunk && measure(chunk + ch) > maxW) { out.push(chunk); chunk = ch; }
+          else chunk += ch;
+        }
+        line = chunk;
+      }
+      out.push(line);
+    }
+    return out;
+  }
+  function truncateCanvas(ctx, text, maxW) {
+    text = String(text == null ? '' : text);
+    if (maxW <= 0) return '';
+    if (ctx.measureText(text).width <= maxW) return text;
+    const ell = '…';
+    if (ctx.measureText(ell).width > maxW) return '';
+    let lo = 0, hi = text.length;
+    while (lo < hi) {
+      const mid = Math.ceil((lo + hi) / 2);
+      if (ctx.measureText(text.slice(0, mid) + ell).width <= maxW) lo = mid; else hi = mid - 1;
+    }
+    return text.slice(0, lo).replace(/\s+$/, '') + ell;
+  }
+
+  function readCanvasTokens() {
+    const cs = getComputedStyle(document.documentElement);
+    const v = n => cs.getPropertyValue(n).trim();
+    return {
+      dark: els.root.dataset.theme === 'dark',
+      canvas: v('--canvas'), canvasDot: v('--canvas-dot'), canvasLine: v('--canvas-line'),
+      ink: v('--ink'), ink2: v('--ink-2'), ink3: v('--ink-3'), paperInk: v('--paper-ink'),
+      tInk: v('--t-ink'), tAccent: v('--t-accent'), tBlue: v('--t-blue'), tTeal: v('--t-teal'), tPlum: v('--t-plum'),
+      keyFace: v('--key-face'), keyFaceHover: v('--key-face-hover'), keyFace2: v('--key-face-2'),
+      keyEdge: v('--key-edge'), keySide: v('--key-side'), keyHi: v('--key-hi'), well: v('--well'),
+    };
+  }
+
+  function drawCanvasBackground(ctx, tok, x, y, w, h, bg) {
+    ctx.save();
+    ctx.fillStyle = tok.canvas;
+    ctx.fillRect(x, y, w, h);
+    if (bg === 'dots') {
+      const sp = 24;
+      ctx.fillStyle = tok.canvasDot;
+      ctx.beginPath();
+      const gy0 = Math.floor((y - 12) / sp), gy1 = Math.ceil((y + h - 12) / sp);
+      const gx0 = Math.floor((x - 12) / sp), gx1 = Math.ceil((x + w - 12) / sp);
+      for (let gy = gy0; gy <= gy1; gy++) {
+        const cy = 12 + gy * sp;
+        if (cy < y - 1 || cy > y + h + 1) continue;
+        for (let gx = gx0; gx <= gx1; gx++) {
+          const cx = 12 + gx * sp;
+          if (cx < x - 1 || cx > x + w + 1) continue;
+          ctx.moveTo(cx + 1.35, cy);
+          ctx.arc(cx, cy, 1.35, 0, Math.PI * 2);
+        }
+      }
+      ctx.fill();
+    } else if (bg === 'grid') {
+      const sp = 28;
+      ctx.fillStyle = tok.canvasLine;
+      for (let gx = Math.ceil((x - 1) / sp) * sp; gx <= x + w + 1; gx += sp) ctx.fillRect(gx, y, 1, h);
+      for (let gy = Math.ceil((y - 1) / sp) * sp; gy <= y + h + 1; gy += sp) ctx.fillRect(x, gy, w, 1);
+    } else if (bg === 'marks') {
+      const sp = 36;
+      ctx.strokeStyle = tok.dark ? 'rgba(236,231,220,.28)' : 'rgba(33,31,27,.3)';
+      ctx.lineWidth = 1.2; ctx.lineCap = 'round';
+      ctx.beginPath();
+      const gy0 = Math.floor((y - 18) / sp), gy1 = Math.ceil((y + h - 18) / sp);
+      const gx0 = Math.floor((x - 18) / sp), gx1 = Math.ceil((x + w - 18) / sp);
+      for (let gy = gy0; gy <= gy1; gy++) {
+        const cy = 18 + gy * sp;
+        if (cy < y - 6 || cy > y + h + 6) continue;
+        for (let gx = gx0; gx <= gx1; gx++) {
+          const cx = 18 + gx * sp;
+          if (cx < x - 6 || cx > x + w + 6) continue;
+          ctx.moveTo(cx, cy - 4.5); ctx.lineTo(cx, cy + 4.5);
+          ctx.moveTo(cx - 4.5, cy); ctx.lineTo(cx + 4.5, cy);
+        }
+      }
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  function drawCImage(ctx, it, w, h, tok, imgs) {
+    const bezel = BEZELS[it.bezel] ? it.bezel : 'thin';
+    const img = it.assetId ? imgs.get(it.assetId) : null;
+    if (bezel === 'none') {
+      cvShape(ctx, 0, 2, w, h, 16, 'rgba(35,28,18,.30)', { c: 'rgba(35,28,18,.36)', blur: 14, oy: 8 });
+      cvFillRR(ctx, 0, 0, w, h, 16, '#8f887c');
+      drawCoverImage(ctx, img, 0, 0, w, h, 16, tok, 'rgba(0,0,0,.22)');
+      return;
+    }
+    let pad, stops, edge1, edge2, hi, line, rim = 'rgba(0,0,0,.35)', imgR;
+    if (bezel === 'thick') {
+      pad = 11; stops = [[0, '#42464b'], [.55, '#2d3033'], [1, '#1f2123']];
+      edge1 = '#0c0d0e'; edge2 = '#050606'; hi = 'rgba(255,255,255,.22)'; line = 'rgba(0,0,0,.55)'; rim = 'rgba(0,0,0,.55)'; imgR = 10;
+    } else if (bezel === 'inset') {
+      pad = 12; stops = [[0, tok.keyFace2], [1, tok.keyFace]];
+      edge1 = tok.keyEdge; edge2 = null; hi = null; line = tok.keyEdge; imgR = 9;
+    } else {
+      pad = 7; stops = [[0, '#fbf9f4'], [.52, '#e2ded6'], [1, '#c9c3b8']];
+      edge1 = '#857f73'; edge2 = '#aaa396'; hi = 'rgba(255,255,255,.95)'; line = 'rgba(80,70,55,.28)'; imgR = 10;
+    }
+    const face = cvLinGrad(ctx, 0, 0, w, h, 155, stops);
+    const soft = { c: 'rgba(35,28,18,.38)', blur: 16, oy: 10 };
+    if (bezel === 'inset') {
+      cvShape(ctx, 0, 1, w, h, 16, tok.keyHi, { c: 'rgba(35,28,18,.36)', blur: 14, oy: 9 });
+      cvShape(ctx, 0, 0, w, h, 16, face, null);
+      cvStrokeRR(ctx, .5, .5, w - 1, h - 1, 15.5, line, 1);
+    } else {
+      drawCardBase(ctx, 0, 0, w, h, 16, { edge2, edge1, face, line, hi, bottom: null, shadow: soft, lip1: 2, lip2: 4 });
+    }
+    const iw = w - pad * 2, ih = h - pad * 2;
+    if (iw < 6 || ih < 6) return;
+    drawCoverImage(ctx, img, pad, pad, iw, ih, imgR, tok, rim);
+    if (bezel === 'inset') {
+      ctx.save(); cvRR(ctx, pad, pad, iw, ih, imgR); ctx.clip();
+      const g = ctx.createLinearGradient(0, pad, 0, pad + Math.min(ih, 12));
+      g.addColorStop(0, 'rgba(0,0,0,.42)'); g.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = g; ctx.fillRect(pad, pad, iw, Math.min(ih, 12));
+      ctx.restore();
+      cvStrokeRR(ctx, pad + .75, pad + .75, iw - 1.5, ih - 1.5, Math.max(0, imgR - .75), 'rgba(0,0,0,.4)', 1.5);
+    }
+  }
+
+  function drawCNote(ctx, it, w, h, tok) {
+    const tone = PAPER[it.tone] || PAPER.sand;
+    const face = cvLinGrad(ctx, 0, 0, w, h, 158, [[0, cvMix(tone, '#ffffff', .16)], [.44, tone], [1, cvMix(tone, '#000000', .15)]]);
+    drawCardBase(ctx, 0, 0, w, h, 16, {
+      edge2: cvMix(tone, '#000000', .56), edge1: cvMix(tone, '#000000', .42), face,
+      line: cvMix(tone, '#000000', .30), bottom: 'rgba(50,35,15,.16)',
+      hi: 'rgba(255,255,255,.42)', hiW: 1.5,
+      shadow: { c: 'rgba(40,30,15,.34)', blur: 16, oy: 10 },
+    });
+    // Планка-углубление слева сверху
+    cvFillRR(ctx, 20, 12, 26, 4, 2, cvAlpha(cvMix(tone, '#000000', .45), .55));
+    cvFillRR(ctx, 21, 12.6, 24, 1, .5, 'rgba(0,0,0,.22)');
+    cvFillRR(ctx, 20, 16.4, 26, 1, .5, 'rgba(255,255,255,.30)');
+    // Текст заметки
+    const px = NOTE_SIZES[it.size] || NOTE_SIZES.m;
+    const lh = px * 1.42;
+    const tx = 20, ty = 26;
+    ctx.save();
+    cvRR(ctx, 0, 0, w, h, 16); ctx.clip();
+    ctx.beginPath(); ctx.rect(tx - 1, ty, Math.max(1, w - tx * 2 + 2), Math.max(0, h - 24 - ty)); ctx.clip();
+    cvFont(ctx, 580, px, '"Source Serif 4", Georgia, "Times New Roman", serif');
+    cvTrack(ctx, px * -0.006);
+    ctx.fillStyle = tok.paperInk; ctx.textBaseline = 'middle'; ctx.textAlign = 'left';
+    const lines = wrapCanvasLines(it.text || '', w - 40, s => ctx.measureText(s).width);
+    for (let i = 0; i < lines.length; i++) {
+      const cy = ty + lh * (i + 0.5);
+      if (cy - lh / 2 >= h - 24 - ty) break;
+      ctx.fillText(lines[i], tx, cy);
+    }
+    ctx.restore();
+  }
+
+  function drawCText(ctx, it, w, h, tok) {
+    const px = TEXT_SIZES[it.size] || TEXT_SIZES.m;
+    const fontKey = FONTS[it.font] ? it.font : 'sans';
+    const col = ({ ink: tok.tInk, accent: tok.tAccent, blue: tok.tBlue, teal: tok.tTeal, plum: tok.tPlum })[it.color] || tok.tInk;
+    const lh = px * 1.2;
+    const spacing = fontKey === 'sans' ? -0.028 : fontKey === 'serif' ? -0.014 : -0.03;
+    ctx.save();
+    ctx.beginPath(); ctx.rect(-4, -2, w + 8, h + 4); ctx.clip();
+    ctx.font = textFontCss(fontKey, px);
+    cvTrack(ctx, px * spacing);
+    ctx.fillStyle = col; ctx.textBaseline = 'middle'; ctx.textAlign = 'left';
+    let lines = wrapCanvasLines(it.text || '', w, s => ctx.measureText(s).width);
+    const maxLines = Math.max(1, Math.ceil((h + 0.5) / lh));
+    if (lines.length > maxLines) lines = lines.slice(0, maxLines);
+    for (let i = 0; i < lines.length; i++) ctx.fillText(lines[i], 0, lh * (i + 0.5));
+    ctx.restore();
+  }
+
+  function drawCLink(ctx, it, w, h) {
+    const tone = LINK_TONES[it.tone] ? it.tone : 'chalk';
+    const pal = LINK_PALETTE[tone] || LINK_PALETTE.chalk;
+    const face = cvLinGrad(ctx, 0, 0, w, h, 158, [[0, pal.bg1], [1, pal.bg2]]);
+    drawCardBase(ctx, 0, 0, w, h, 16, {
+      edge2: pal.edge2, edge1: pal.edge, face, line: pal.line, hi: pal.hi, bottom: pal.bottom,
+      shadow: { c: 'rgba(30,24,15,.32)', blur: 16, oy: 10 },
+    });
+    ctx.save();
+    cvRR(ctx, 0, 0, w, h, 16); ctx.clip();
+    // Бейдж
+    const badge = LINK_BADGE[tone] || '#e2502f';
+    const bx = 14, bs = 46, by = (h - bs) / 2;
+    cvShape(ctx, bx, by + 2, bs, bs, 13, cvMix(badge, '#000000', .45), { c: 'rgba(0,0,0,.32)', blur: 5, oy: 3 });
+    const bFace = cvLinGrad(ctx, 0, by, 0, by + bs, 180, [[0, cvMix(badge, '#ffffff', .14)], [.5, badge], [1, cvMix(badge, '#000000', .06)]]);
+    cvFillRR(ctx, bx, by, bs, bs, 13, bFace);
+    ctx.save(); ctx.strokeStyle = 'rgba(255,255,255,.4)'; ctx.lineWidth = 1.2; ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.moveTo(bx + 9, by + 1.2); ctx.lineTo(bx + bs - 9, by + 1.2); ctx.stroke(); ctx.restore();
+    const host = hostOf(it.url) || 'ссылка';
+    const title = it.title || host;
+    cvFont(ctx, 700, 18); ctx.fillStyle = '#fff8f0'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(badgeLetter(title, host), bx + bs / 2, by + bs / 2 + 0.8);
+    // Информация
+    const ix = bx + bs + 12, iw = Math.max(16, w - ix - 24);
+    const hostPx = 9.5, titlePx = 15.5, hostLh = hostPx * 1.2, titleLh = titlePx * 1.28;
+    cvFont(ctx, 650, hostPx); cvTrack(ctx, hostPx * 0.1);
+    ctx.fillStyle = pal.soft; ctx.textAlign = 'left';
+    const hostTxt = truncateCanvas(ctx, host.toUpperCase(), iw);
+    cvFont(ctx, 600, titlePx); cvTrack(ctx, titlePx * -0.015);
+    ctx.fillStyle = pal.ink;
+    let tl = wrapCanvasLines(title, iw, s => ctx.measureText(s).width);
+    if (tl.length > 2) { tl = tl.slice(0, 2); tl[1] = truncateCanvas(ctx, tl[1] + '…', iw); }
+    const infoH = hostLh + 4 + titleLh * tl.length;
+    const top = (h - infoH) / 2;
+    cvFont(ctx, 650, hostPx); cvTrack(ctx, hostPx * 0.1);
+    ctx.fillStyle = pal.soft;
+    ctx.fillText(hostTxt, ix, top + hostLh / 2);
+    cvFont(ctx, 600, titlePx); cvTrack(ctx, titlePx * -0.015);
+    ctx.fillStyle = pal.ink;
+    for (let i = 0; i < tl.length; i++) ctx.fillText(tl[i], ix, top + hostLh + 4 + titleLh * (i + 0.5));
+    // Стрелка «открыть»
+    ctx.save();
+    ctx.globalAlpha = .7; ctx.translate(w - 24, 11); ctx.scale(13 / 24, 13 / 24);
+    ctx.strokeStyle = pal.soft; ctx.lineWidth = 1.9 * 24 / 13; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+    try { ctx.stroke(new Path2D('M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5')); } catch (_) {}
+    ctx.restore();
+    ctx.restore();
+  }
+
+  function drawCSwatch(ctx, it, w, h, tok) {
+    const col = normHex(it.color);
+    const face = cvLinGrad(ctx, 0, 0, w, h, 160, [[0, tok.keyFaceHover], [.45, tok.keyFace], [1, tok.keyFace2]]);
+    drawCardBase(ctx, 0, 0, w, h, 20, {
+      edge2: tok.keySide, edge1: tok.keyEdge, face, line: tok.keyEdge, hi: tok.keyHi, bottom: tok.keyEdge,
+      shadow: { c: 'rgba(30,24,15,.32)', blur: 16, oy: 10 },
+    });
+    const pad = 9, inner = Math.max(4, w - 18), colH = Math.max(8, h - 18 - 34);
+    const cx0 = pad, cy0 = pad, cr = Math.min(13, inner / 2, colH / 2);
+    ctx.save(); cvRR(ctx, cx0, cy0, inner, colH, cr); ctx.clip();
+    ctx.fillStyle = col; ctx.fillRect(cx0, cy0, inner, colH);
+    ctx.fillStyle = cvLinGrad(ctx, cx0, cy0, inner, colH, 162, [[0, 'rgba(255,255,255,.40)'], [.35, 'rgba(255,255,255,.08)'], [.52, 'rgba(255,255,255,0)'], [1, 'rgba(0,0,0,.12)']]);
+    ctx.fillRect(cx0, cy0, inner, colH);
+    const tH = Math.min(colH, 5);
+    const tg = ctx.createLinearGradient(0, cy0, 0, cy0 + tH);
+    tg.addColorStop(0, 'rgba(255,255,255,.32)'); tg.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = tg; ctx.fillRect(cx0, cy0, inner, tH);
+    const bH = Math.min(colH, 12);
+    const bgd = ctx.createLinearGradient(0, cy0 + colH - bH, 0, cy0 + colH);
+    bgd.addColorStop(0, 'rgba(0,0,0,0)'); bgd.addColorStop(1, 'rgba(0,0,0,.22)');
+    ctx.fillStyle = bgd; ctx.fillRect(cx0, cy0 + colH - bH, inner, bH);
+    ctx.restore();
+    cvStrokeRR(ctx, cx0 + .5, cy0 + .5, inner - 1, colH - 1, Math.max(0, cr - .5), 'rgba(0,0,0,.22)', 1);
+    // Блик под цветным полем
+    ctx.save(); ctx.strokeStyle = tok.keyHi; ctx.lineWidth = 1.2; ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.moveTo(cx0 + cr, cy0 + colH + 0.9); ctx.lineTo(cx0 + inner - cr, cy0 + colH + 0.9); ctx.stroke(); ctx.restore();
+    // Подпись
+    const label = String(it.label || it.color || '').toUpperCase();
+    ctx.save(); cvRR(ctx, 0, 0, w, h, 20); ctx.clip();
+    cvFont(ctx, 650, 10.5); cvTrack(ctx, 10.5 * 0.09);
+    ctx.fillStyle = tok.ink2; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(truncateCanvas(ctx, label, w - 26), w / 2 + 0.4, cy0 + colH + 1 + 17);
+    ctx.restore();
+  }
+
+  function drawCFile(ctx, it, w, h, tok) {
+    const face = cvLinGrad(ctx, 0, 0, w, h, 160, [[0, tok.keyFaceHover], [.45, tok.keyFace], [1, tok.keyFace2]]);
+    drawCardBase(ctx, 0, 0, w, h, 16, {
+      edge2: tok.keySide, edge1: tok.keyEdge, face, line: tok.keyEdge, hi: tok.keyHi, bottom: tok.keyEdge,
+      shadow: { c: 'rgba(30,24,15,.32)', blur: 16, oy: 10 },
+    });
+    ctx.save(); cvRR(ctx, 0, 0, w, h, 16); ctx.clip();
+    const ex = 14, ew = 46, eh = 50, ey = (h - eh) / 2;
+    cvShape(ctx, ex, ey + 3, ew, eh, 12, '#050606', { c: 'rgba(0,0,0,.35)', blur: 5, oy: 3 });
+    cvFillRR(ctx, ex, ey + 1, ew, eh, 12, '#0c0d0e');
+    cvFillRR(ctx, ex, ey, ew, eh, 12, cvLinGrad(ctx, ex, ey, ew, eh, 160, [[0, '#3b4046'], [1, '#25282b']]));
+    ctx.save(); ctx.strokeStyle = 'rgba(255,255,255,.2)'; ctx.lineWidth = 1.4; ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.moveTo(ex + 10, ey + 1.2); ctx.lineTo(ex + ew - 10, ey + 1.2); ctx.stroke(); ctx.restore();
+    const extTxt = String(it.ext || 'FILE').toUpperCase().slice(0, 6);
+    const extPx = extTxt.length > 4 ? 8.5 : 10.5;
+    cvFont(ctx, 700, extPx); cvTrack(ctx, extTxt.length > 4 ? 0.2 : 0.52);
+    ctx.fillStyle = '#f2eee7'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(truncateCanvas(ctx, extTxt, ew - 6), ex + ew / 2 + 0.2, ey + eh / 2 + 0.6);
+    // Имя и мета
+    const ix = ex + ew + 12, iw = Math.max(16, w - ix - 14);
+    const nameLh = 13.5 * 1.28, metaH = 9.5 * 1.2;
+    cvFont(ctx, 600, 13.5); cvTrack(ctx, 13.5 * -0.012);
+    let nl = wrapCanvasLines(it.name || 'Файл', iw, s => ctx.measureText(s).width);
+    if (nl.length > 2) { nl = nl.slice(0, 2); nl[1] = truncateCanvas(ctx, nl[1] + '…', iw); }
+    const infoH = nameLh * nl.length + 4 + metaH;
+    const top = (h - infoH) / 2;
+    ctx.fillStyle = tok.ink; ctx.textAlign = 'left';
+    for (let i = 0; i < nl.length; i++) ctx.fillText(nl[i], ix, top + nameLh * (i + 0.5));
+    const meta = [it.size ? formatBytes(it.size) : '', extTxt].filter(Boolean).join(' · ').toUpperCase();
+    cvFont(ctx, 650, 9.5); cvTrack(ctx, 9.5 * 0.08);
+    ctx.fillStyle = tok.ink3;
+    ctx.fillText(truncateCanvas(ctx, meta, iw), ix, top + nameLh * nl.length + 4 + metaH / 2);
+    ctx.restore();
+  }
+
+  function drawCanvasItem(ctx, it, tok, imgs) {
+    const w = Math.max(1, it.w), h = Math.max(1, it.h);
+    ctx.save();
+    ctx.translate(it.x + w / 2, it.y + h / 2);
+    if (it.rot) ctx.rotate((it.rot || 0) * Math.PI / 180);
+    ctx.translate(-w / 2, -h / 2);
+    try {
+      if (it.type === 'image') drawCImage(ctx, it, w, h, tok, imgs);
+      else if (it.type === 'note') drawCNote(ctx, it, w, h, tok);
+      else if (it.type === 'text') drawCText(ctx, it, w, h, tok);
+      else if (it.type === 'link') drawCLink(ctx, it, w, h);
+      else if (it.type === 'swatch') drawCSwatch(ctx, it, w, h, tok);
+      else if (it.type === 'file') drawCFile(ctx, it, w, h, tok);
+    } catch (err) {
+      console.warn('Кнопка: предмет не нарисован при экспорте', it && it.type, err);
+    }
+    ctx.restore();
+  }
+
+  async function loadFontsForCanvas() {
+    if (!document.fonts) return;
+    const sample = 'Проверка ABC 123';
+    const jobs = [];
+    for (const f of ['650 24px Inter', '600 24px Inter', '700 24px Inter', '580 24px "Source Serif 4"']) {
+      try { jobs.push(document.fonts.load(f, sample).catch(() => null)); } catch (_) {}
+    }
+    try { await Promise.all(jobs); } catch (_) {}
+    try { await document.fonts.ready; } catch (_) {}
+  }
+
+  async function renderBoardCanvas() {
+    const board = S.board;
+    const items = board.items || [];
+    const pad = 72;
+    const bb = bboxOfItems(items);
+    let baseW, baseH, minX, minY, scale;
+    if (!bb) {
+      baseW = 960; baseH = 600; minX = 0; minY = 0; scale = 1;
+    } else {
+      baseW = bb.w + pad * 2; baseH = bb.h + pad * 2;
+      minX = bb.minX - pad; minY = bb.minY - pad;
+      scale = 2;
+      const maxSide = Math.max(baseW, baseH) * scale;
+      if (maxSide > 6000) scale *= 6000 / maxSide;
+      const area = baseW * baseH * scale * scale;
+      if (area > 32e6) scale *= Math.sqrt(32e6 / area);
+      scale = clamp(scale, 0.05, 2);
+    }
+    const cw = clamp(Math.round(baseW * scale), 1, 6000);
+    const ch = clamp(Math.round(baseH * scale), 1, 6000);
+    const canvas = document.createElement('canvas');
+    canvas.width = cw; canvas.height = ch;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('Canvas недоступен');
+    const tok = readCanvasTokens();
+    ctx.setTransform(cw / baseW, 0, 0, ch / baseH, -minX * (cw / baseW), -minY * (ch / baseH));
+    const bg = BGS[board.bg] ? board.bg : 'dots';
+    drawCanvasBackground(ctx, tok, minX, minY, baseW, baseH, bg);
+    if (items.length) {
+      const imgs = new Map();
+      for (const it of items) {
+        if (it.type !== 'image' || !it.assetId || imgs.has(it.assetId)) continue;
+        const a = S.assets.get(it.assetId);
+        let img = null;
+        if (a && a.url) { try { img = await loadImageEl(a.url); } catch (_) { img = null; } }
+        imgs.set(it.assetId, img);
+      }
+      for (const it of items) drawCanvasItem(ctx, it, tok, imgs);
+    }
+    return { canvas, w: cw, h: ch };
+  }
+
+  async function exportBoardPNG() {
+    if (S.exporting || !S.board) return false;
+    if (S.editing) finishEdit({ cancel: false });
+    S.exporting = true;
+    closeExportMenu(false);
+    els.exportBtn.disabled = true;
+    document.body.classList.add('is-exporting');
+    try {
+      await loadFontsForCanvas();
+      const { canvas, w, h } = await renderBoardCanvas();
+      const blob = await new Promise((res, rej) => {
+        try { canvas.toBlob(b => b ? res(b) : rej(new Error('Пустой PNG')), 'image/png'); }
+        catch (err) { rej(err); }
+      });
+      const fname = safeFileName(S.board.name) + '.png';
+      downloadBlob(blob, fname);
+      toast('PNG сохранён · ' + w + '×' + h + ' px');
+      return true;
+    } catch (err) {
+      console.warn('Кнопка: не удалось сохранить PNG', err);
+      toast('Не удалось сохранить PNG — попробуйте ещё раз');
+      return false;
+    } finally {
+      S.exporting = false;
+      document.body.classList.remove('is-exporting');
+      if (S.board) els.exportBtn.disabled = false;
+    }
+  }
+
+  // ---------- Привязка событий ----------
+  function bindEvents() {
+    // Заголовок доски
+    els.title.addEventListener('input', onTitleInput);
+    els.title.addEventListener('blur', onTitleBlur);
+
+    // Инструменты слева
+    els.rail.addEventListener('click', e => {
+      const b = e.target.closest ? e.target.closest('[data-tool],[data-act]') : null;
+      if (!b || !els.rail.contains(b)) return;
+      if (b.dataset.tool) setTool(b.dataset.tool);
+      else if (b.dataset.act) doRailAct(b.dataset.act);
+    });
+
+    // Инспектор
+    els.inspector.addEventListener('click', onInspectorClick);
+    els.inspector.addEventListener('input', onInspectorInput);
+    els.inspector.addEventListener('change', onInspectorChange);
+
+    // Холст: жесты и масштаб
+    els.board.addEventListener('pointerdown', onPointerDown);
+    els.board.addEventListener('pointermove', onPointerMove);
+    els.board.addEventListener('pointerup', onPointerUp);
+    els.board.addEventListener('pointercancel', onPointerCancel);
+    els.board.addEventListener('lostpointercapture', onPointerCancel);
+    els.board.addEventListener('wheel', onWheel, { passive: false });
+    els.board.addEventListener('dragstart', onBoardDragStart);
+    els.board.addEventListener('mousedown', e => { if (e.button === 1) e.preventDefault(); });
+    els.board.addEventListener('auxclick', e => { if (e.button === 1) e.preventDefault(); });
+
+    // История
+    els.undoBtn.addEventListener('click', () => { endNudgeBurst(); doUndo(); });
+    els.redoBtn.addEventListener('click', () => { endNudgeBurst(); doRedo(); });
+
+    // Меню экспорта
+    els.exportBtn.addEventListener('click', e => { e.stopPropagation(); toggleExportMenu(); });
+    els.exportMenu.addEventListener('click', e => {
+      const item = e.target.closest ? e.target.closest('[data-export]') : null;
+      if (!item) return;
+      const act = item.dataset.export;
+      closeExportMenu(true);
+      if (act === 'png') { exportBoardPNG(); }
+      else if (act === 'file') { exportBoardFile(); }
+      else if (act === 'import') { els.importInput.value = ''; els.importInput.click(); }
+    });
+    document.addEventListener('pointerdown', e => {
+      if (!S.menuOpen) return;
+      if (e.target && e.target.closest && e.target.closest('.menu-wrap')) return;
+      closeExportMenu(false);
+    }, true);
+
+    // Тема
+    els.themeToggle.addEventListener('click', toggleTheme);
+
+    // Полка досок
+    els.shelfBtn.addEventListener('click', openShelf);
+    els.shelfClose.addEventListener('click', () => closeShelf(true));
+    els.scrim.addEventListener('click', () => closeShelf(true));
+    els.newBoard.addEventListener('click', () => {
+      createNewBoard().catch(err => { console.warn('Кнопка: не удалось создать доску', err); toast('Не удалось создать доску'); });
+    });
+    els.shelfList.addEventListener('click', e => {
+      onShelfClick(e).catch(err => { console.warn('Кнопка: ошибка полки', err); toast('Что-то пошло не так'); });
+    });
+
+    // Скрытые input=file
+    els.fileInput.addEventListener('change', () => {
+      const files = Array.from(els.fileInput.files || []);
+      els.fileInput.value = '';
+      if (!files.length) return;
+      addFiles(files, nextSpawn(0.5)).catch(err => { console.warn('Кнопка: не удалось добавить файлы', err); toast('Не удалось добавить файлы'); });
+    });
+    els.importInput.addEventListener('change', () => {
+      const f = els.importInput.files && els.importInput.files[0];
+      els.importInput.value = '';
+      if (f) importBoardFile(f).catch(() => {});
+    });
+
+    // Диалог ссылки
+    els.linkForm.addEventListener('submit', e => { e.preventDefault(); submitLinkForm(); });
+    els.linkDialog.addEventListener('click', e => {
+      const closer = e.target.closest ? e.target.closest('[data-close-dialog]') : null;
+      if (closer) { els.linkDialog.close('cancel'); return; }
+      if (e.target === els.linkDialog) els.linkDialog.close('cancel');
+    });
+    const clearLinkError = () => { if (!els.linkError.hidden) { els.linkError.hidden = true; els.linkError.textContent = ''; } };
+    els.linkUrl.addEventListener('input', clearLinkError);
+    els.linkTitle.addEventListener('input', clearLinkError);
+    els.linkDialog.addEventListener('close', () => {
+      S.linkPoint = null;
+      els.linkError.hidden = true;
+      els.linkError.textContent = '';
+    });
+
+    // Диалог подтверждения
+    els.confirmDialog.addEventListener('close', () => {
+      const st = confirmState;
+      confirmState = null;
+      if (st) st.resolve(els.confirmDialog.returnValue === 'ok');
+    });
+    els.confirmDialog.addEventListener('click', e => {
+      if (e.target === els.confirmDialog) els.confirmDialog.close('cancel');
+    });
+
+    // Клавиатура и вставка
+    document.addEventListener('keydown', onKeyDown);
+    document.addEventListener('keyup', onKeyUp);
+    document.addEventListener('paste', onPaste);
+    window.addEventListener('blur', resetTransientInput);
+
+    // Сброс несохранённого при уходе со страницы
+    const flushNow = () => {
+      if (S.editing) finishEdit({ cancel: false });
+      try { const p = flushSave(); if (p && p.catch) p.catch(() => {}); } catch (_) {}
+    };
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flushNow(); });
+    window.addEventListener('pagehide', flushNow);
+
+    // Перетаскивание извне
+    window.addEventListener('dragenter', onDragEnter);
+    window.addEventListener('dragover', onDragOver);
+    window.addEventListener('dragleave', onDragLeave);
+    window.addEventListener('drop', onDrop);
+    window.addEventListener('dragend', onDragEnd);
+
+    // Масштаб
+    els.zoomOut.addEventListener('click', () => zoomStep(1 / 1.2));
+    els.zoomIn.addEventListener('click', () => zoomStep(1.2));
+    els.zoomVal.addEventListener('click', () => { const a = viewAnchor(); zoomAt(a.x, a.y, 1); });
+    els.zoomFit.addEventListener('click', fitView);
+    let resizeRaf = 0;
+    window.addEventListener('resize', () => {
+      if (resizeRaf) return;
+      resizeRaf = requestAnimationFrame(() => { resizeRaf = 0; applyCam(); });
+    });
+
+    // После клика мышью снимаем фокус с кнопки, чтобы пробел снова двигал холст, а не нажимал её
+    document.addEventListener('click', e => {
+      if (!e.detail || e.detail <= 0) return;
+      const b = e.target && e.target.closest ? e.target.closest('button') : null;
+      if (!b || (b.closest && b.closest('dialog'))) return;
+      try { b.blur(); } catch (_) {}
+    });
+  }
+
+  // ---------- Запуск ----------
+  function validStoredItem(it) {
+    if (!it || typeof it !== 'object') return false;
+    if (typeof it.id !== 'string' || !it.id) return false;
+    if (!EDITABLE.has(it.type) && it.type !== 'image' && it.type !== 'file') return false;
+    if (![it.x, it.y, it.w, it.h].every(v => typeof v === 'number' && Number.isFinite(v))) return false;
+    if (it.w < 1 || it.h < 1) return false;
+    return true;
+  }
+
+  async function boot() {
+    applyThemeUI();
+    let loaded = null, assetRecs = [], last = null, fail = false;
+    try {
+      S.db = await openDB();
+      loaded = await idbGetAll('boards');
+      assetRecs = await idbGetAll('assets');
+      last = await idbGet('meta', 'lastBoardId');
+    } catch (err) {
+      console.warn('Кнопка: локальное хранилище недоступно — работаем до закрытия вкладки', err);
+      fail = true;
+    }
+
+    if (fail) {
+      S.db = null;
+      S.idbFailed = true;
+      S.boards = [makeBoard('Моя доска')];
+      S.board = S.boards[0];
+    } else {
+      S.boards = [];
+      for (const b of loaded || []) {
+        if (!b || typeof b.id !== 'string' || !b.id) continue;
+        S.boards.push({
+          id: b.id,
+          name: String(b.name == null ? '' : b.name).slice(0, 60),
+          bg: BGS[b.bg] ? b.bg : 'dots',
+          items: Array.isArray(b.items) ? b.items.filter(validStoredItem) : [],
+          createdAt: Number(b.createdAt) || Date.now(),
+          updatedAt: Number(b.updatedAt) || Number(b.createdAt) || Date.now(),
+        });
+      }
+      for (const rec of assetRecs || []) {
+        if (!rec || typeof rec.id !== 'string' || !rec.id || !rec.blob) continue;
+        S.assets.set(rec.id, {
+          id: rec.id, blob: rec.blob, type: rec.type || rec.blob.type || 'image/png', name: rec.name || '',
+          w: rec.w || 0, h: rec.h || 0, url: URL.createObjectURL(rec.blob),
+        });
+      }
+      let start = null;
+      if (last && typeof last.value === 'string') start = S.boards.find(b => b.id === last.value) || null;
+      if (!start && S.boards.length) start = S.boards.slice().sort((a, b) => (b.updatedAt - a.updatedAt) || (b.createdAt - a.createdAt))[0];
+      if (!start) { start = makeBoard('Моя доска'); S.boards.push(start); }
+      S.board = start;
+      // Уборка осиротевших картинок (только на старте, когда нет истории отмены)
+      try {
+        const used = new Set();
+        for (const b of S.boards) for (const it of b.items) if (it.type === 'image' && it.assetId) used.add(it.assetId);
+        for (const [id, a] of Array.from(S.assets)) {
+          if (used.has(id)) continue;
+          S.assets.delete(id);
+          try { URL.revokeObjectURL(a.url); } catch (_) {}
+          try { await idbDelete('assets', id); } catch (_) {}
+        }
+      } catch (_) {}
+    }
+
+    els.title.value = S.board.name || '';
+    S.undo.length = 0; S.redo.length = 0; S.selection.clear(); S.cascade = 0; S.lastClick = null;
+    renderItems();
+    applyBg();
+    fitView();
+    renderInspector();
+    updateEmpty();
+    updateCount();
+    updateHistoryUI();
+    setStatus(fail ? 'error' : 'saved');
+
+    if (!fail && S.db) {
+      try { await idbPut('meta', { key: 'lastBoardId', value: S.board.id }); } catch (_) {}
+      if (!loaded || !loaded.length) {
+        try { await idbPut('boards', S.board); } catch (err) { console.warn('Кнопка: не удалось сохранить стартовую доску', err); }
+      }
+      try {
+        if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+      } catch (_) {}
+    }
+
+    if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) {
+      try { navigator.serviceWorker.register('./sw.js').catch(() => {}); } catch (_) {}
+    }
+  }
+
+  function init() {
+    bindEvents();
+    boot().catch(err => {
+      console.warn('Кнопка: запуск не удался', err);
+      S.idbFailed = true;
+      if (!S.board) {
+        S.boards = [makeBoard('Моя доска')];
+        S.board = S.boards[0];
+      }
+      els.title.value = S.board.name || '';
+      renderItems();
+      applyBg();
+      fitView();
+      renderInspector();
+      updateEmpty();
+      updateCount();
+      updateHistoryUI();
+      setStatus('error');
+    });
+  }
+
+  init();
+})();

@@ -1,0 +1,248 @@
+<!doctype html>
+<html lang="ru" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Кнопка — мудборд, который помнит</title>
+  <meta name="description" content="Лёгкий мудборд: холст, картинки, заметки и ссылки. Всё остаётся на месте.">
+  <meta name="theme-color" content="#e3dfd7">
+  <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icons/icon-192.png">
+  <link rel="manifest" href="manifest.webmanifest">
+  <script>
+    (function () {
+      try {
+        var t = localStorage.getItem('knopka-theme');
+        if (t !== 'light' && t !== 'dark') {
+          t = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+        }
+        document.documentElement.dataset.theme = t;
+      } catch (e) {}
+    })();
+  </script>
+  <link rel="preload" href="fonts/inter-cyr.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+
+<svg xmlns="http://www.w3.org/2000/svg" class="sprite" aria-hidden="true">
+  <symbol id="i-cursor" viewBox="0 0 24 24"><path d="M5.5 3.5 18.6 10.4 12.4 12 9.6 18.2Z"/></symbol>
+  <symbol id="i-move" viewBox="0 0 24 24"><path d="M12 3v18M3 12h18M9 6l3-3 3 3M9 18l3 3 3-3M6 9l-3 3 3 3M18 9l3 3-3 3"/></symbol>
+  <symbol id="i-note" viewBox="0 0 24 24"><path d="M5.5 3.5h9l4 4v13h-13z"/><path d="M14.5 3.5v4h4M9 12h6M9 15.5h4"/></symbol>
+  <symbol id="i-text" viewBox="0 0 24 24"><path d="M5 7V4.5h14V7M12 4.5v15M9 19.5h6"/></symbol>
+  <symbol id="i-image" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="2"/><circle cx="8.5" cy="9.5" r="1.4"/><path d="M4 17l5-5 4 4 2.5-2.5L20 17"/></symbol>
+  <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></symbol>
+  <symbol id="i-swatch" viewBox="0 0 24 24"><path d="M12 3s6 6.1 6 10.4a6 6 0 0 1-12 0C6 9.1 12 3 12 3z"/><path d="M9.2 13.8a2.8 2.8 0 0 0 2.8 2.8"/></symbol>
+  <symbol id="i-undo" viewBox="0 0 24 24"><path d="M9 14l-5-5 5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></symbol>
+  <symbol id="i-redo" viewBox="0 0 24 24"><path d="M15 14l5-5-5-5"/><path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13"/></symbol>
+  <symbol id="i-export" viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5M4.5 20h15"/></symbol>
+  <symbol id="i-shelf" viewBox="0 0 24 24"><path d="M4 4.5h16v4H4zM5.5 8.5v11h13v-11M9.5 12.5h5"/></symbol>
+  <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.8"/><path d="M12 2.5v2.2M12 19.3v2.2M4.6 4.6l1.6 1.6M17.8 17.8l1.6 1.6M2.5 12h2.2M19.3 12h2.2M4.6 19.4l1.6-1.6M17.8 6.2l1.6-1.6"/></symbol>
+  <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.2A8.2 8.2 0 0 1 9.8 4 8.2 8.2 0 1 0 20 14.2z"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-minus" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol>
+  <symbol id="i-fit" viewBox="0 0 24 24"><path d="M8.5 3.5H5.5a2 2 0 0 0-2 2v3M15.5 3.5h3a2 2 0 0 1 2 2v3M20.5 15.5v3a2 2 0 0 1-2 2h-3M8.5 20.5h-3a2 2 0 0 1-2-2v-3"/></symbol>
+  <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M9.5 7V4.2h5V7M6.5 7l.9 13h9.2l.9-13M10 11v5.5M14 11v5.5"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8.5" y="8.5" width="11" height="11" rx="2"/><path d="M15.5 8.5v-2a2 2 0 0 0-2-2h-7a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h2"/></symbol>
+  <symbol id="i-up" viewBox="0 0 24 24"><path d="M12 19.5v-15M6.5 10L12 4.5 17.5 10"/></symbol>
+  <symbol id="i-down" viewBox="0 0 24 24"><path d="M12 4.5v15M6.5 14L12 19.5 17.5 14"/></symbol>
+  <symbol id="i-open" viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></symbol>
+  <symbol id="i-chev" viewBox="0 0 24 24"><path d="M6.5 9.5L12 15l5.5-5.5"/></symbol>
+  <symbol id="i-rotate" viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.4-5.7M20 4v5h-5"/></symbol>
+</svg>
+
+<header class="topbar" id="topbar">
+  <div class="brand" aria-label="Кнопка — мудборд">
+    <svg class="brand-pin" viewBox="0 0 32 32" aria-hidden="true">
+      <rect x="2.5" y="2.5" width="27" height="27" rx="8" fill="#d8d3c9"/>
+      <rect x="3" y="2" width="26" height="25.5" rx="7.5" fill="#f3f0ea"/>
+      <circle cx="16" cy="15" r="9.2" fill="#c5bfb4"/>
+      <circle cx="16" cy="14.6" r="9.2" fill="#e2ddd4"/>
+      <circle cx="16" cy="14.6" r="9.2" fill="none" stroke="#b9b2a6" stroke-width=".8"/>
+      <circle cx="16" cy="15.4" r="6.2" fill="#b0361b"/>
+      <circle cx="16" cy="14.2" r="6.2" fill="#ff5a36"/>
+      <ellipse cx="13.8" cy="11.9" rx="2.1" ry="1.3" transform="rotate(-28 13.8 11.9)" fill="#ff9a80" opacity=".85"/>
+    </svg>
+    <span class="brand-word">КНОПКА</span>
+  </div>
+  <span class="topbar-seam" aria-hidden="true"></span>
+  <input id="board-title" class="board-title" maxlength="60" aria-label="Название доски" placeholder="Без названия" autocomplete="off" spellcheck="false" value="Моя доска">
+
+  <div class="topbar-spacer"></div>
+
+  <div class="topbar-actions">
+    <button class="btn-key btn-shelf tip tip-b" id="shelf-btn" type="button" data-tip="Все доски" aria-haspopup="dialog" aria-expanded="false">
+      <svg class="ic"><use href="#i-shelf"/></svg><span class="btn-label">Полка</span>
+    </button>
+
+    <div class="key-group" role="group" aria-label="История">
+      <button class="btn-key key-sm tip tip-b" id="undo-btn" type="button" data-tip="Отменить · Ctrl+Z" aria-label="Отменить" disabled>
+        <svg class="ic"><use href="#i-undo"/></svg>
+      </button>
+      <button class="btn-key key-sm tip tip-b" id="redo-btn" type="button" data-tip="Повторить · Ctrl+Shift+Z" aria-label="Повторить" disabled>
+        <svg class="ic"><use href="#i-redo"/></svg>
+      </button>
+    </div>
+
+    <div class="menu-wrap">
+      <button class="btn-key btn-export tip tip-b" id="export-btn" type="button" data-tip="PNG, файл доски, импорт" aria-haspopup="menu" aria-expanded="false" aria-controls="export-menu">
+        <svg class="ic"><use href="#i-export"/></svg><span class="btn-label">Экспорт</span><svg class="ic ic-chev"><use href="#i-chev"/></svg>
+      </button>
+      <div class="menu" id="export-menu" role="menu" hidden>
+        <div class="menu-title">Выгрузить</div>
+        <button class="menu-item" type="button" role="menuitem" data-export="png">
+          <svg class="ic"><use href="#i-image"/></svg>
+          <span><b>Картинка PNG</b><small>Вся доска, 2× чёткость</small></span>
+        </button>
+        <button class="menu-item" type="button" role="menuitem" data-export="file">
+          <svg class="ic"><use href="#i-shelf"/></svg>
+          <span><b>Файл доски</b><small>.knopka — с картинками внутри</small></span>
+        </button>
+        <div class="menu-sep" role="separator"></div>
+        <button class="menu-item" type="button" role="menuitem" data-export="import">
+          <svg class="ic"><use href="#i-open"/></svg>
+          <span><b>Импорт .knopka</b><small>Открыть доску из файла</small></span>
+        </button>
+      </div>
+    </div>
+
+    <button class="switch tip tip-be" id="theme-toggle" type="button" role="switch" aria-checked="false" aria-label="Тёмная тема" data-tip="Светлая / тёмная тема">
+      <span class="switch-track">
+        <svg class="ic switch-sun"><use href="#i-sun"/></svg>
+        <svg class="ic switch-moon"><use href="#i-moon"/></svg>
+        <span class="switch-knob"></span>
+      </span>
+    </button>
+  </div>
+</header>
+
+<main id="board" class="board" data-tool="select" data-bg="dots" aria-label="Холст доски">
+  <div id="world" class="world"></div>
+  <div id="marquee" class="marquee" hidden></div>
+
+  <section id="empty" class="empty">
+    <div class="empty-art" aria-hidden="true">
+      <div class="art-tile art-tile-a">
+        <span class="art-pit"></span>
+        <span class="art-knob"></span>
+      </div>
+      <div class="art-tile art-tile-b">
+        <span class="art-bar w1"></span>
+        <span class="art-bar w2"></span>
+        <span class="art-bar w3"></span>
+      </div>
+      <div class="art-tile art-tile-c">
+        <span class="art-chip c1"></span>
+        <span class="art-chip c2"></span>
+        <span class="art-chip c3"></span>
+      </div>
+    </div>
+    <h1 class="empty-title">Пока пусто.</h1>
+    <p class="empty-text">Перетащите фото, текст или ссылку прямо на холст — с рабочего стола, из браузера или буфера. Всё останется на месте.</p>
+    <div class="empty-keys">
+      <span><kbd>Ctrl</kbd><kbd>V</kbd> вставить</span>
+      <span><kbd>двойной щелчок</kbd> заметка</span>
+      <span><kbd>0</kbd> показать всё</span>
+    </div>
+  </section>
+
+  <div id="drop-veil" class="drop-veil" aria-hidden="true">
+    <div class="drop-card">
+      <span class="drop-ico"><svg class="ic"><use href="#i-plus"/></svg></span>
+      <span>Отпустите — прикрепим к доске</span>
+    </div>
+  </div>
+</main>
+
+<nav class="rail" id="rail" aria-label="Инструменты">
+  <button class="rail-key tip tip-r is-on" type="button" data-tool="select" data-tip="Выделять · V" aria-label="Выделять (V)" aria-pressed="true">
+    <svg class="ic"><use href="#i-cursor"/></svg>
+  </button>
+  <button class="rail-key tip tip-r" type="button" data-tool="hand" data-tip="Двигать холст · H или пробел" aria-label="Двигать холст (H)" aria-pressed="false">
+    <svg class="ic"><use href="#i-move"/></svg>
+  </button>
+  <span class="rail-sep" aria-hidden="true"></span>
+  <button class="rail-key tip tip-r" type="button" data-act="add-note" data-tip="Заметка · N" aria-label="Добавить заметку (N)">
+    <svg class="ic"><use href="#i-note"/></svg>
+  </button>
+  <button class="rail-key tip tip-r" type="button" data-act="add-text" data-tip="Текст · T" aria-label="Добавить текст (T)">
+    <svg class="ic"><use href="#i-text"/></svg>
+  </button>
+  <button class="rail-key tip tip-r" type="button" data-act="add-image" data-tip="Картинка · I" aria-label="Добавить картинку (I)">
+    <svg class="ic"><use href="#i-image"/></svg>
+  </button>
+  <button class="rail-key tip tip-r" type="button" data-act="add-link" data-tip="Ссылка · L" aria-label="Добавить ссылку (L)">
+    <svg class="ic"><use href="#i-link"/></svg>
+  </button>
+  <button class="rail-key tip tip-r" type="button" data-act="add-swatch" data-tip="Цветовой образец · C" aria-label="Добавить цветовой образец (C)">
+    <svg class="ic"><use href="#i-swatch"/></svg>
+  </button>
+</nav>
+
+<div class="inspector" id="inspector" role="toolbar" aria-label="Оформление"></div>
+
+<div class="status" id="status" data-state="saved" role="status" aria-live="polite">
+  <span class="led" aria-hidden="true"></span><span id="status-text">Сохранено</span>
+  <span class="status-sep" aria-hidden="true"></span><span id="count-text">0 предметов</span>
+</div>
+
+<div class="zoomer" id="zoomer" role="group" aria-label="Масштаб">
+  <button class="zoom-btn" id="zoom-out" type="button" aria-label="Уменьшить" title="Уменьшить (Ctrl −)"><svg class="ic"><use href="#i-minus"/></svg></button>
+  <button class="zoom-val" id="zoom-val" type="button" aria-label="Сбросить масштаб до 100%" title="Сбросить до 100% (1)">100%</button>
+  <button class="zoom-btn" id="zoom-in" type="button" aria-label="Увеличить" title="Увеличить (Ctrl +)"><svg class="ic"><use href="#i-plus"/></svg></button>
+  <span class="zoom-sep" aria-hidden="true"></span>
+  <button class="zoom-btn" id="zoom-fit" type="button" aria-label="Показать всё" title="Показать всё (0)"><svg class="ic"><use href="#i-fit"/></svg></button>
+</div>
+
+<div class="scrim" id="scrim"></div>
+<aside class="shelf" id="shelf" aria-label="Полка досок" aria-hidden="true" inert>
+  <header class="shelf-head">
+    <div>
+      <h2>Полка</h2>
+      <p>Доски на этом компьютере</p>
+    </div>
+    <button class="icon-btn" id="shelf-close" type="button" aria-label="Закрыть полку"><svg class="ic"><use href="#i-close"/></svg></button>
+  </header>
+  <button class="btn-primary shelf-new" id="new-board" type="button"><svg class="ic"><use href="#i-plus"/></svg><span>Новая доска</span></button>
+  <div class="shelf-list" id="shelf-list"></div>
+  <footer class="shelf-foot">Всё хранится в этом браузере. Для переноса на другой компьютер используйте экспорт <b>.knopka</b>.</footer>
+</aside>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<input type="file" id="file-input" accept="image/*" multiple hidden>
+<input type="file" id="import-input" accept=".knopka,.json,application/json" hidden>
+
+<dialog id="link-dialog" class="paper-dialog" aria-labelledby="link-dialog-title">
+  <form id="link-form" class="dialog-card" novalidate>
+    <h2 id="link-dialog-title">Прикрепить ссылку</h2>
+    <p class="dialog-lede">Ссылка станет плиткой на доске. Подпись можно изменить позже двойным щелчком.</p>
+    <label class="field">Адрес
+      <input id="link-url" name="url" type="text" inputmode="url" placeholder="https://…" autocomplete="off" spellcheck="false" maxlength="2000" autofocus>
+    </label>
+    <label class="field">Подпись <span>необязательно</span>
+      <input id="link-title" name="title" type="text" placeholder="Например, референс обложки" autocomplete="off" maxlength="80">
+    </label>
+    <p class="form-error" id="link-error" role="alert" hidden></p>
+    <div class="dialog-actions">
+      <button class="btn-ghost" type="button" data-close-dialog>Отмена</button>
+      <button class="btn-primary" type="submit">Прикрепить</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="confirm-dialog" class="paper-dialog" aria-labelledby="confirm-title">
+  <form method="dialog" class="dialog-card">
+    <h2 id="confirm-title">Удалить доску?</h2>
+    <p class="dialog-lede" id="confirm-text"></p>
+    <div class="dialog-actions">
+      <button class="btn-ghost" id="confirm-cancel" type="submit" value="cancel">Оставить</button>
+      <button class="btn-danger" type="submit" value="ok" id="confirm-ok">Удалить</button>
+    </div>
+  </form>
+</dialog>
+
+<script src="app.js"></script>
+</body>
+</html>
