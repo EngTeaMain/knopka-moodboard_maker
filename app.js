@@ -986,7 +986,11 @@
     els.pool.classList.remove('is-drop-ready');
     if (!over) { resetPoolHint(); return; }
     const prev = snapshot();
-    const dims = POOL_DIMS[b.type] || [240, 160];
+    let dims = POOL_DIMS[b.type] || [240, 160];
+    if (b.type === 'image') {
+      const a = b.assetId ? S.assets.get(b.assetId) : null;
+      if (a && a.w > 0 && a.h > 0) { const fit = fitImageSize(a.w, a.h); dims = [fit.w, fit.h]; }
+    }
     const p = screenToWorld(d.x, d.y);
     placeBlockOnBoard(S.board, b.id, { x: p.x - dims[0] / 2, y: p.y - dims[1] / 2, w: dims[0], h: dims[1], rot: 0 });
     S.selection = new Set([b.id]);
@@ -1823,7 +1827,7 @@
       const lx = dx * c + dy * s, ly = -dx * s + dy * c;
       let nw = 1, nh = 1;
       const min = MIN[it.type] || [40, 30];
-      const lock = it.type === 'image' || e.shiftKey;
+      const lock = e.shiftKey;
       if (lock) {
         const r = g.startW / g.startH;
         const candW = Math.max(min[0], g.sx * lx), candH = Math.max(min[1], g.sy * ly);
@@ -2523,11 +2527,15 @@
       items[i].y = round1(cy - items[i].h / 2);
     }
   }
+  // Размер по оригинальным пропорциям: длинная сторона 140–300, но короткая не меньше MIN.image.
   function fitImageSize(nw, nh) {
-    const long = Math.max(nw, nh) || 1;
-    const target = clamp(long, 140, 300);
-    const s = target / long;
-    return { w: Math.max(MIN.image[0], Math.round(nw * s)), h: Math.max(MIN.image[1], Math.round(nh * s)) };
+    const w = Math.max(1, Number(nw) || 1), h = Math.max(1, Number(nh) || 1);
+    const long = Math.max(w, h);
+    const min = MIN.image;
+    let s = clamp(long, 140, 300) / long;
+    s = Math.max(s, min[0] / w, min[1] / h);
+    s = Math.min(s, 6000 / w, 6000 / h);
+    return { w: Math.max(1, Math.round(w * s)), h: Math.max(1, Math.round(h * s)) };
   }
 
   async function decodeImage(blob) {
@@ -3771,7 +3779,7 @@
     if (o.line) cvStrokeRR(ctx, x + .5, y + .5, w - 1, h - 1, Math.max(0, r - .5), o.line, 1);
   }
 
-  function drawCoverImage(ctx, img, x, y, w, h, radius, tok, rim) {
+  function drawFittedImage(ctx, img, x, y, w, h, radius, tok, rim) {
     const r = Math.min(radius, w / 2, h / 2);
     if (!img || !img.naturalWidth) {
       cvFillRR(ctx, x, y, w, h, r, tok.well);
@@ -3785,11 +3793,9 @@
     }
     const nw = img.naturalWidth || img.width, nh = img.naturalHeight || img.height;
     if (nw > 0 && nh > 0) {
-      const sr = nw / nh, dr = w / h;
-      let sx = 0, sy = 0, sw = nw, sh = nh;
-      if (sr > dr) { sw = nh * dr; sx = (nw - sw) / 2; } else { sh = nw / dr; sy = (nh - sh) / 2; }
+      // Растягиваем на весь прямоугольник: пропорции кадра задал пользователь при ресайзе.
       ctx.save(); cvRR(ctx, x, y, w, h, r); ctx.clip();
-      try { ctx.drawImage(img, sx, sy, sw, sh, x, y, w, h); } catch (_) {}
+      try { ctx.drawImage(img, 0, 0, nw, nh, x, y, w, h); } catch (_) {}
       const top = Math.min(h, 10);
       const g = ctx.createLinearGradient(0, y, 0, y + top);
       g.addColorStop(0, 'rgba(0,0,0,.30)'); g.addColorStop(1, 'rgba(0,0,0,0)');
@@ -3885,7 +3891,7 @@
     if (bezel === 'none') {
       cvShape(ctx, 0, 2, w, h, 16, 'rgba(35,28,18,.30)', { c: 'rgba(35,28,18,.36)', blur: 14, oy: 8 });
       cvFillRR(ctx, 0, 0, w, h, 16, '#8f887c');
-      drawCoverImage(ctx, img, 0, 0, w, h, 16, tok, 'rgba(0,0,0,.22)');
+      drawFittedImage(ctx, img, 0, 0, w, h, 16, tok, 'rgba(0,0,0,.22)');
       return;
     }
     let pad, stops, edge1, edge2, hi, line, rim = 'rgba(0,0,0,.35)', imgR;
@@ -3910,7 +3916,7 @@
     }
     const iw = w - pad * 2, ih = h - pad * 2;
     if (iw < 6 || ih < 6) return;
-    drawCoverImage(ctx, img, pad, pad, iw, ih, imgR, tok, rim);
+    drawFittedImage(ctx, img, pad, pad, iw, ih, imgR, tok, rim);
     if (bezel === 'inset') {
       ctx.save(); cvRR(ctx, pad, pad, iw, ih, imgR); ctx.clip();
       const g = ctx.createLinearGradient(0, pad, 0, pad + Math.min(ih, 12));
