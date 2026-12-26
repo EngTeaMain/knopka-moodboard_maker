@@ -69,7 +69,7 @@
   const MAX_IMAGE_SIDE = 2560;
   const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
   const DB_NAME = 'knopka-db';
-  const DB_VER = 1;
+  const DB_VER = 2;
   const UNDO_LIMIT = 80;
   const ZOOM_MIN = 0.15, ZOOM_MAX = 3.5;
   const PAD_NOTE = 50; // 26px сверху + 24px снизу у .note-paper
@@ -95,7 +95,14 @@
   const S = {
     board: null,
     boards: [],
+    blocks: new Map(),        // blockId -> блок (контент и оформление, без координат)
+    dirtyBlocks: new Set(),
+    dirtyBoards: new Set(),
+    deletedBlocks: new Set(),
+    deletedBoards: new Set(),
+    dirtyAll: false,
     assets: new Map(),        // assetId -> { id, blob, type, name, w, h, url }
+    view: 'home',             // 'home' | 'board'
     cam: { x: 0, y: 0, zoom: 1 },
     tool: 'select',
     selection: new Set(),
@@ -127,11 +134,46 @@
       if (!('indexedDB' in window)) return reject(new Error('IndexedDB недоступен'));
       let req;
       try { req = indexedDB.open(DB_NAME, DB_VER); } catch (err) { return reject(err); }
-      req.onupgradeneeded = () => {
+      req.onupgradeneeded = ev => {
         const d = req.result;
+        const tx = req.transaction;
+        if (!d.objectStoreNames.contains('blocks')) d.createObjectStore('blocks', { keyPath: 'id' });
         if (!d.objectStoreNames.contains('boards')) d.createObjectStore('boards', { keyPath: 'id' });
         if (!d.objectStoreNames.contains('assets')) d.createObjectStore('assets', { keyPath: 'id' });
         if (!d.objectStoreNames.contains('meta')) d.createObjectStore('meta', { keyPath: 'key' });
+        // v1 -> v2: предметы старых досок превращаем в блоки + участников с координатами.
+        if (ev.oldVersion > 0 && ev.oldVersion < 2 && tx) {
+          const boardsStore = tx.objectStore('boards');
+          const blocksStore = tx.objectStore('blocks');
+          boardsStore.openCursor().onsuccess = e => {
+            const cur = e.target.result;
+            if (!cur) return;
+            const b = cur.value;
+            if (b && Array.isArray(b.items)) {
+              const members = [];
+              const now = Date.now();
+              for (const it of b.items) {
+                if (!it || typeof it !== 'object' || typeof it.id !== 'string' || !it.id) continue;
+                const block = {};
+                for (const k of Object.keys(it)) {
+                  if (k === 'x' || k === 'y' || k === 'w' || k === 'h' || k === 'rot' || k === 'addedAt') continue;
+                  block[k] = it[k];
+                }
+                block.createdAt = Number(b.createdAt) || now;
+                block.updatedAt = now;
+                blocksStore.put(block);
+                if (Number.isFinite(it.x) && Number.isFinite(it.y)) {
+                  members.push({ blockId: it.id, addedAt: Number(b.createdAt) || now, x: it.x, y: it.y, w: it.w, h: it.h, rot: it.rot || 0 });
+                }
+              }
+              cur.update({
+                id: b.id, name: String(b.name == null ? '' : b.name),
+                createdAt: Number(b.createdAt) || now, updatedAt: Number(b.updatedAt) || now, members,
+              });
+            }
+            cur.continue();
+          };
+        }
       };
       req.onsuccess = () => resolve(req.result);
       req.onerror = () => reject(req.error || new Error('Не удалось открыть хранилище'));
@@ -171,6 +213,220 @@
       tx.onabort = () => rej(tx.error || new Error('Удаление прервано'));
       try { tx.objectStore(store).delete(key); } catch (err) { try { tx.abort(); } catch (_) {} rej(err); }
     });
+  }
+
+  function idbSaveBatch(payload) {
+    return new Promise((res, rej) => {
+      if (!S.db) return rej(new Error('Хранилище недоступно'));
+      let tx;
+      try { tx = S.db.transaction(['blocks', 'boards', 'meta'], 'readwrite'); } catch (err) { return rej(err); }
+      tx.oncomplete = () => res();
+      tx.onerror = () => rej(tx.error || new Error('Не удалось сохранить'));
+      tx.onabort = () => rej(tx.error || new Error('Сохранение прервано'));
+      try {
+        const bs = tx.objectStore('blocks'), bds = tx.objectStore('boards'), ms = tx.objectStore('meta');
+        if (payload.replace) { bs.clear(); bds.clear(); }
+        for (const id of payload.delBlocks || []) bs.delete(id);
+        for (const id of payload.delBoards || []) bds.delete(id);
+        for (const b of payload.blocks || []) bs.put(b);
+        for (const b of payload.boards || []) bds.put(b);
+        if (payload.meta) ms.put(payload.meta);
+      } catch (err) { try { tx.abort(); } catch (_) {} rej(err); }
+    });
+  }
+
+  // ---------- Блоки, доски-каналы и пулы ----------
+  const GEOM_KEYS = new Set(['x', 'y', 'w', 'h', 'rot']);
+  const VIEW_INTERNAL = new Set(['createdAt', 'updatedAt']);
+
+  function isPlaced(m) {
+    return !!m && typeof m.x === 'number' && typeof m.y === 'number' && Number.isFinite(m.x) && Number.isFinite(m.y);
+  }
+  function makeItemView(member, board) {
+    const isMeta = p => p === 'blockId' || p === 'addedAt' || GEOM_KEYS.has(p);
+    return new Proxy(member, {
+      get(t, p) {
+        if (p === 'id') return t.blockId;
+        if (isMeta(p)) return t[p];
+        if (p === 'createdAt' || p === 'updatedAt') return undefined;
+        const b = S.blocks.get(t.blockId);
+        return b ? b[p] : undefined;
+      },
+      set(t, p, v) {
+        if (p === 'id') { t.blockId = String(v); return true; }
+        if (isMeta(p)) {
+          t[p] = v;
+          if (GEOM_KEYS.has(p)) touchBoard(board); else S.dirtyBoards.add(board.id);
+          return true;
+        }
+        const b = S.blocks.get(t.blockId);
+        if (b) { b[p] = v; b.updatedAt = Date.now(); S.dirtyBlocks.add(b.id); }
+        return true;
+      },
+      has(t, p) {
+        if (p === 'id' || isMeta(p)) return true;
+        const b = S.blocks.get(t.blockId);
+        return !!(b && p in b);
+      },
+      ownKeys(t) {
+        const b = S.blocks.get(t.blockId);
+        const keys = ['id'];
+        for (const k of Object.keys(t)) if (k !== 'blockId') keys.push(k);
+        if (b) for (const k of Object.keys(b)) if (k !== 'id' && !VIEW_INTERNAL.has(k)) keys.push(k);
+        return Array.from(new Set(keys));
+      },
+      getOwnPropertyDescriptor(t, p) {
+        if (p === 'id') return { value: t.blockId, writable: true, enumerable: true, configurable: true };
+        if (Object.prototype.hasOwnProperty.call(t, p)) return { value: t[p], writable: true, enumerable: true, configurable: true };
+        if (p === 'createdAt' || p === 'updatedAt') return undefined;
+        const b = S.blocks.get(t.blockId);
+        if (b && p in b) return { value: b[p], writable: true, enumerable: true, configurable: true };
+        return undefined;
+      },
+    });
+  }
+  function rebuildViews(board) {
+    if (!board) return;
+    board.items = (board.members || []).filter(isPlaced).map(m => makeItemView(m, board));
+  }
+  function touchBoard(board) {
+    if (!board) return;
+    board.updatedAt = Date.now();
+    S.dirtyBoards.add(board.id);
+  }
+  function findMember(board, blockId) {
+    return board && board.members ? board.members.find(m => m.blockId === blockId) || null : null;
+  }
+  function isMemberAnywhere(blockId) {
+    return S.boards.some(b => findMember(b, blockId));
+  }
+  function boardsOfBlock(blockId) {
+    return S.boards.filter(b => findMember(b, blockId));
+  }
+  function blocksOfBoard(board, placedOnly) {
+    const out = [];
+    for (const m of (board && board.members) || []) {
+      if (placedOnly && !isPlaced(m)) continue;
+      const b = S.blocks.get(m.blockId);
+      if (b) out.push(b);
+    }
+    return out;
+  }
+  // представления для карточек/превью неактивной доски (у активной уже есть board.items)
+  function placedViews(board) {
+    if (!board) return [];
+    if (board === S.board && Array.isArray(board.items)) return board.items;
+    return (board.members || []).filter(isPlaced).map(m => makeItemView(m, board));
+  }
+  function sortedMemberBlocks(board) {
+    return (board && board.members ? board.members : [])
+      .slice().sort((a, b) => (b.addedAt || 0) - (a.addedAt || 0))
+      .map(m => S.blocks.get(m.blockId)).filter(Boolean);
+  }
+  function globalPoolBlocks() {
+    const used = new Set();
+    for (const b of S.boards) for (const m of b.members || []) used.add(m.blockId);
+    return Array.from(S.blocks.values()).filter(b => !used.has(b.id)).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+  }
+  function boardPoolBlocks(board) {
+    const out = [];
+    for (const m of (board && board.members) || []) {
+      if (isPlaced(m)) continue;
+      const b = S.blocks.get(m.blockId);
+      if (b) out.push(b);
+    }
+    return out.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+  }
+  function boardRecord(board) {
+    return { id: board.id, name: board.name || '', createdAt: board.createdAt || Date.now(), updatedAt: board.updatedAt || Date.now(), members: board.members || [] };
+  }
+  function splitPlainItem(it) {
+    const block = { id: it.id, type: it.type, createdAt: it.createdAt || Date.now(), updatedAt: Date.now() };
+    const member = { blockId: it.id, addedAt: it.addedAt || Date.now() };
+    for (const k of Object.keys(it)) {
+      if (k === 'id' || k === 'type' || k === 'createdAt' || k === 'updatedAt' || k === 'addedAt') continue;
+      if (GEOM_KEYS.has(k)) member[k] = it[k]; else block[k] = it[k];
+    }
+    return { block, member };
+  }
+  function addItemsToBoard(board, plainItems) {
+    const added = [];
+    const now = Date.now();
+    for (const raw of plainItems || []) {
+      if (!raw || typeof raw !== 'object') continue;
+      const plain = Object.assign({}, raw);
+      if (!plain.id || S.blocks.has(plain.id) || board.members.some(m => m.blockId === plain.id)) plain.id = uid('i');
+      const { block, member } = splitPlainItem(plain);
+      block.createdAt = now; block.updatedAt = now; member.addedAt = now;
+      S.blocks.set(block.id, block);
+      S.dirtyBlocks.add(block.id);
+      board.members.push(member);
+      added.push(member);
+    }
+    if (added.length) {
+      touchBoard(board);
+      if (board === S.board) rebuildViews(board);
+    }
+    return added;
+  }
+  function addPoolBlock(raw) {
+    const plain = Object.assign({}, raw);
+    if (!plain.id || S.blocks.has(plain.id)) plain.id = uid('i');
+    const { block } = splitPlainItem(plain);
+    block.createdAt = Date.now(); block.updatedAt = Date.now();
+    S.blocks.set(block.id, block);
+    S.dirtyBlocks.add(block.id);
+    return block;
+  }
+  function assignToPool(board, blockId) {
+    if (!board || !S.blocks.has(blockId) || findMember(board, blockId)) return false;
+    board.members.push({ blockId, addedAt: Date.now() });
+    touchBoard(board);
+    if (board === S.board) rebuildViews(board);
+    return true;
+  }
+  function placeBlockOnBoard(board, blockId, geom) {
+    if (!board || !S.blocks.has(blockId)) return null;
+    let m = findMember(board, blockId);
+    if (!m) { m = { blockId, addedAt: Date.now() }; board.members.push(m); }
+    m.x = round1(geom.x); m.y = round1(geom.y);
+    m.w = Math.max(1, round1(geom.w)); m.h = Math.max(1, round1(geom.h));
+    m.rot = geom.rot == null ? 0 : round1(geom.rot);
+    touchBoard(board);
+    if (board === S.board) rebuildViews(board);
+    return m;
+  }
+  function unplaceBlock(board, blockId) {
+    const m = findMember(board, blockId);
+    if (!m || !isPlaced(m)) return false;
+    for (const k of GEOM_KEYS) delete m[k];
+    touchBoard(board);
+    if (board === S.board) rebuildViews(board);
+    return true;
+  }
+  function deleteBlockRecord(blockId) {
+    S.blocks.delete(blockId);
+    S.dirtyBlocks.delete(blockId);
+    S.deletedBlocks.add(blockId);
+  }
+  function removeFromBoard(board, blockId) {
+    if (!board) return false;
+    const i = board.members.findIndex(m => m.blockId === blockId);
+    if (i < 0) return false;
+    board.members.splice(i, 1);
+    touchBoard(board);
+    if (!isMemberAnywhere(blockId)) deleteBlockRecord(blockId);
+    if (board === S.board) rebuildViews(board);
+    return true;
+  }
+  function deleteBoardRecord(board) {
+    if (!board) return;
+    const i = S.boards.indexOf(board);
+    if (i >= 0) S.boards.splice(i, 1);
+    S.dirtyBoards.delete(board.id);
+    S.deletedBoards.add(board.id);
+    const ids = Array.from(new Set((board.members || []).map(m => m.blockId)));
+    for (const id of ids) if (!isMemberAnywhere(id)) deleteBlockRecord(id);
   }
 
   // ---------- Камера и координаты ----------
@@ -492,7 +748,10 @@
 
   // ---------- История ----------
   function snapshot() {
-    return JSON.stringify({ bg: BG_MARKS, items: S.board.items });
+    return JSON.stringify({
+      blocks: Array.from(S.blocks.values()),
+      boards: S.boards.map(boardRecord),
+    });
   }
   function pushUndo(prev) {
     if (typeof prev !== 'string' || prev === snapshot()) return false;
@@ -505,14 +764,34 @@
   function restoreSnapshot(str) {
     let d;
     try { d = JSON.parse(str); } catch (_) { return; }
-    if (!d || !Array.isArray(d.items)) return;
-    S.board.bg = BG_MARKS;
-    S.board.items = d.items;
-    S.selection = new Set([...S.selection].filter(id => d.items.some(i => i.id === id)));
+    if (!d || !Array.isArray(d.blocks) || !Array.isArray(d.boards)) return;
+    const curId = S.board ? S.board.id : null;
+    S.blocks = new Map();
+    for (const b of d.blocks) if (b && typeof b === 'object' && typeof b.id === 'string' && b.id) S.blocks.set(b.id, b);
+    S.boards = [];
+    for (const b of d.boards) {
+      if (!b || typeof b !== 'object' || typeof b.id !== 'string' || !b.id) continue;
+      S.boards.push({
+        id: b.id,
+        name: String(b.name == null ? '' : b.name),
+        members: Array.isArray(b.members) ? b.members.filter(m => m && typeof m.blockId === 'string' && S.blocks.has(m.blockId)) : [],
+        createdAt: Number(b.createdAt) || Date.now(),
+        updatedAt: Number(b.updatedAt) || Date.now(),
+      });
+    }
+    S.board = S.boards.find(b => b.id === curId) || S.boards[0] || makeBoard('Моя доска');
+    if (!S.boards.length) S.boards.push(S.board);
+    rebuildViews(S.board);
+    S.selection = new Set([...S.selection].filter(id => S.board.items.some(i => i.id === id)));
     S.colorEditBefore = null;
+    // снимок мог изменить состав блоков и досок (включая удаления) — сохраняем всё состояние
+    S.dirtyAll = true;
+    S.dirtyBlocks.clear(); S.dirtyBoards.clear(); S.deletedBlocks.clear(); S.deletedBoards.clear();
     applyBg();
     renderItems();
     renderInspector();
+    updateEmpty();
+    updateCount();
     updateHistoryUI();
     scheduleSave();
   }
@@ -553,28 +832,28 @@
     if (S.editing) finishEdit({ cancel: false });
     if (!S.selection.size) return;
     const prev = snapshot();
-    S.board.items = S.board.items.filter(it => !S.selection.has(it.id));
+    for (const id of Array.from(S.selection)) removeFromBoard(S.board, id);
     S.selection.clear();
     pushUndo(prev);
     renderItems();
     renderInspector();
+    updateEmpty();
+    updateCount();
     scheduleSave();
   }
   function duplicateSelection() {
     if (S.editing) finishEdit({ cancel: false });
     if (!S.selection.size) return;
     const prev = snapshot();
-    const ids = [];
     const copies = S.board.items.filter(it => S.selection.has(it.id)).map(it => {
       const c = clone(it);
       c.id = uid('i');
       c.x = round1(c.x + 18);
       c.y = round1(c.y + 18);
-      ids.push(c.id);
       return c;
     });
-    S.board.items.push(...copies);
-    S.selection = new Set(ids);
+    const added = addItemsToBoard(S.board, copies);
+    S.selection = new Set(added.map(m => m.blockId));
     pushUndo(prev);
     renderItems();
     renderInspector();
@@ -607,25 +886,39 @@
   }
   async function flushSave() {
     if (S.saveTimer) { clearTimeout(S.saveTimer); S.saveTimer = 0; }
-    if (!S.board) return;
+    const dirtyBlocks = Array.from(S.dirtyBlocks);
+    const dirtyBoards = Array.from(S.dirtyBoards);
+    const delBlocks = Array.from(S.deletedBlocks);
+    const delBoards = Array.from(S.deletedBoards);
+    const all = S.dirtyAll;
+    if (!dirtyBlocks.length && !dirtyBoards.length && !delBlocks.length && !delBoards.length && !all) return;
     if (S.idbFailed || !S.db) { setStatus('error'); return; }
     const seq = S.saveSeq;
-    const board = S.board;
-    const data = {
-      id: board.id,
-      name: board.name || '',
-      bg: BG_MARKS,
-      items: clone(board.items || []),
-      createdAt: board.createdAt || Date.now(),
-      updatedAt: Date.now(),
+    const blocks = all
+      ? Array.from(S.blocks.values())
+      : dirtyBlocks.map(id => S.blocks.get(id)).filter(Boolean);
+    const boards = all
+      ? S.boards.map(boardRecord)
+      : dirtyBoards.map(id => S.boards.find(b => b.id === id)).filter(Boolean).map(boardRecord);
+    // запоминаем, что уже отдано в транзакцию, чтобы при ошибке вернуть в очередь
+    S.dirtyBlocks.clear(); S.dirtyBoards.clear(); S.deletedBlocks.clear(); S.deletedBoards.clear(); S.dirtyAll = false;
+    const payload = {
+      replace: all,
+      blocks, boards,
+      delBlocks: all ? [] : delBlocks,
+      delBoards: all ? [] : delBoards,
+      meta: S.board ? { key: 'lastBoardId', value: S.board.id } : null,
     };
     try {
-      await idbPut('boards', data);
-      board.updatedAt = data.updatedAt;
-      try { await idbPut('meta', { key: 'lastBoardId', value: data.id }); } catch (_) {}
+      await idbSaveBatch(payload);
       if (seq === S.saveSeq) setStatus('saved');
     } catch (err) {
-      console.warn('Кнопка: не удалось сохранить доску', err);
+      console.warn('Кнопка: не удалось сохранить изменения', err);
+      S.dirtyAll = S.dirtyAll || all;
+      for (const id of dirtyBlocks) if (S.blocks.has(id)) S.dirtyBlocks.add(id);
+      for (const id of dirtyBoards) if (S.boards.some(b => b.id === id)) S.dirtyBoards.add(id);
+      for (const id of delBlocks) if (!S.blocks.has(id)) S.deletedBlocks.add(id);
+      for (const id of delBoards) if (!S.boards.some(b => b.id === id)) S.deletedBoards.add(id);
       if (seq === S.saveSeq) setStatus('error');
       throw err;
     }
@@ -816,8 +1109,9 @@
     if (it) {
       const text = String(it.text || '');
       if ((it.type === 'text' && !text.trim()) || (it.type === 'note' && ed.isNewEmpty && !text.trim())) {
-        S.board.items = S.board.items.filter(x => x.id !== it.id);
-        S.selection.delete(it.id);
+        const goneId = it.id;
+        removeFromBoard(S.board, goneId);
+        S.selection.delete(goneId);
         if (root && root.isConnected) root.remove();
         it = null;
       } else if (it.type === 'note') {
@@ -1185,14 +1479,16 @@
   function addItemsBatch(items, before) {
     if (!items || !items.length) return [];
     const prev = before || snapshot();
-    S.board.items.push(...items);
-    S.selection = new Set(items.map(i => i.id));
+    const prevIds = new Set(S.board.items.map(i => i.id));
+    addItemsToBoard(S.board, items);
+    const views = S.board.items.filter(v => !prevIds.has(v.id));
+    S.selection = new Set(views.map(i => i.id));
     renderItems();
-    markNew(items.map(i => i.id));
+    if (views.length) markNew(views.map(i => i.id));
     pushUndo(prev);
     renderInspector();
     scheduleSave();
-    return items;
+    return views;
   }
   function addItemWithHistory(it, before) { return addItemsBatch([it], before)[0]; }
 
@@ -1202,12 +1498,14 @@
     const empty = !!opts.empty;
     const text = empty ? '' : (opts.text != null ? String(opts.text) : 'Новая заметка');
     const h = opts.h || (empty ? 150 : 180);
-    const it = {
+    const plain = {
       id: uid('i'), type: 'note', x: round1(wp.x - w / 2), y: round1(wp.y - h / 2), w, h, rot: 0,
       text, tone: opts.tone || 'sand', size: opts.size || 'm',
     };
     const prev = snapshot();
-    S.board.items.push(it);
+    addItemsToBoard(S.board, [plain]);
+    const it = itemsWithId(plain.id)[0];
+    if (!it) return null;
     S.selection = new Set([it.id]);
     renderItems();
     if (opts.edit) {
@@ -1890,10 +2188,11 @@
       return [];
     }
     layoutGrid(items, base);
-    addItemsBatch(items, before);
-    const note = items.find(i => i.type === 'note');
+    const views = addItemsBatch(items, before);
+    const plainNote = items.find(i => i.type === 'note');
+    const note = plainNote ? views.find(v => v.id === plainNote.id) : null;
     if (note) fitNoteHeight(note);
-    return items;
+    return views;
   }
 
   function onPaste(e) {
@@ -2006,7 +2305,7 @@
   // ---------- Доски и полка ----------
   function makeBoard(name = 'Моя доска') {
     const now = Date.now();
-    return { id: uid('b'), name, bg: BG_MARKS, items: [], createdAt: now, updatedAt: now };
+    return { id: uid('b'), name, members: [], items: [], createdAt: now, updatedAt: now };
   }
   const dateFmt = new Intl.DateTimeFormat('ru-RU', { day: 'numeric', month: 'short' });
   function formatBoardDate(ts) {
@@ -2018,7 +2317,7 @@
     return dateFmt.format(d).replace('.', '');
   }
   function thumbHTML(board) {
-    const items = board.items || [];
+    const items = placedViews(board);
     if (!items.length) return '<span class="thumb" aria-hidden="true"><span class="thumb-empty"></span></span>';
     const bb = bboxOfItems(items);
     const pad = 10;
@@ -2052,7 +2351,7 @@
     const list = S.boards.slice().sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0) || (b.createdAt || 0) - (a.createdAt || 0));
     const parts = [];
     for (const b of list) {
-      const n = (b.items || []).length;
+      const n = (b.members || []).length;
       const cur = S.board.id === b.id;
       const name = (b.name && b.name.trim()) ? b.name.trim() : 'Без названия';
       const meta = pluralText(n, ['предмет', 'предмета', 'предметов']) + ' · ' + formatBoardDate(b.updatedAt || b.createdAt);
@@ -2107,6 +2406,7 @@
       if (S.board) { try { await flushSave(); } catch (_) {} }
       S.board = target;
     }
+    rebuildViews(S.board);
     S.undo = [];
     S.redo = [];
     S.selection.clear();
@@ -2142,33 +2442,28 @@
     try { await flushSave(); } catch (_) {}
     const nb = makeBoard('Новая доска');
     S.boards.push(nb);
-    if (S.db && !S.idbFailed) { try { await idbPut('boards', nb); } catch (err) { console.warn('Кнопка: не удалось сохранить новую доску', err); } }
+    S.dirtyBoards.add(nb.id);
     closeShelf(false);
     await loadBoard(nb.id, { focusTitle: true });
     return nb;
   }
 
   async function deleteBoard(id) {
-    const idx = S.boards.findIndex(b => b.id === id);
-    if (idx < 0) return false;
+    const target = S.boards.find(b => b.id === id);
+    if (!target) return false;
     const wasCurrent = !!(S.board && S.board.id === id);
     if (wasCurrent && S.editing) finishEdit({ cancel: false });
-    S.boards.splice(idx, 1);
-    if (S.db && !S.idbFailed) {
-      try { await idbDelete('boards', id); } catch (err) { console.warn('Кнопка: не удалось удалить доску из хранилища', err); }
-    }
+    if (wasCurrent) S.board = null;
+    deleteBoardRecord(target);
+    try { await flushSave(); } catch (err) { console.warn('Кнопка: не удалось сохранить удаление доски', err); }
     if (wasCurrent) {
-      if (S.boards.length) {
-        const next = S.boards.slice().sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))[0];
-        S.board = null;
-        await loadBoard(next.id);
-      } else {
+      if (!S.boards.length) {
         const nb = makeBoard('Моя доска');
         S.boards.push(nb);
-        if (S.db && !S.idbFailed) { try { await idbPut('boards', nb); } catch (_) {} }
-        S.board = null;
-        await loadBoard(nb.id);
+        S.dirtyBoards.add(nb.id);
       }
+      const next = S.boards.slice().sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0) || (b.createdAt || 0) - (a.createdAt || 0))[0];
+      await loadBoard(next.id);
     }
     if (S.shelfOpen) { renderShelf(); focusShelf(); }
     return true;
@@ -2182,7 +2477,7 @@
       const b = S.boards.find(x => x.id === id);
       if (!b) return;
       const name = (b.name && b.name.trim()) ? b.name.trim() : 'Без названия';
-      const n = (b.items || []).length;
+      const n = (b.members || []).length;
       const what = n ? `Доска «${name}» и все её предметы (${pluralText(n, ['предмет', 'предмета', 'предметов'])}) будут удалены с этого компьютера.` : `Пустая доска «${name}» будет удалена с этого компьютера.`;
       const ok = await askConfirm({
         title: 'Удалить доску?',
@@ -2246,9 +2541,15 @@
     if (S.editing) finishEdit({ cancel: false });
     S.exporting = true;
     try {
-      const board = { name: S.board.name || '', bg: BG_MARKS, items: clone(S.board.items) };
+      const members = clone((S.board.members || []).filter(m => m && S.blocks.has(m.blockId)));
+      const blocks = {};
       const used = new Set();
-      for (const it of board.items) if (it.type === 'image' && it.assetId) used.add(it.assetId);
+      for (const m of members) {
+        const b = S.blocks.get(m.blockId);
+        if (!b) continue;
+        blocks[b.id] = clone(b);
+        if (b.type === 'image' && b.assetId) used.add(b.assetId);
+      }
       const assets = {};
       for (const id of used) {
         const a = S.assets.get(id);
@@ -2256,7 +2557,8 @@
         try { assets[id] = await blobToDataURL(a.blob); }
         catch (err) { console.warn('Кнопка: не удалось выгрузить картинку', err); }
       }
-      const doc = { format: 'knopka-board', version: 1, exportedAt: new Date().toISOString(), board, assets };
+      const board = { name: S.board.name || '', members };
+      const doc = { format: 'knopka-board', version: 2, exportedAt: new Date().toISOString(), board, blocks, assets };
       const blob = new Blob([JSON.stringify(doc)], { type: 'application/json' });
       const fname = safeFileName(board.name) + '.knopka';
       downloadBlob(blob, fname);
@@ -2358,32 +2660,56 @@
       let doc;
       try { doc = JSON.parse(await readFileAsText(file)); }
       catch (_) { throw new Error('Файл повреждён или это не доска .knopka'); }
-      if (!doc || doc.format !== 'knopka-board' || !doc.board || typeof doc.board !== 'object' || !Array.isArray(doc.board.items)) {
+      if (!doc || doc.format !== 'knopka-board' || !doc.board || typeof doc.board !== 'object' || Array.isArray(doc.board)) {
         throw new Error('Это не файл доски .knopka');
       }
-      if (Number(doc.version) !== 1) throw new Error('Файл создан другой версией Кнопки — обновите приложение');
+      const ver = Number(doc.version);
+      if (ver !== 1 && ver !== 2) throw new Error('Файл создан другой версией Кнопки — обновите приложение');
+      if (ver === 2) {
+        if (!Array.isArray(doc.board.members) || !doc.blocks || typeof doc.blocks !== 'object' || Array.isArray(doc.blocks)) {
+          throw new Error('Файл доски повреждён: нет блоков доски');
+        }
+      } else if (!Array.isArray(doc.board.items)) {
+        throw new Error('Это не файл доски .knopka');
+      }
       if (S.editing) finishEdit({ cancel: false });
       const rb = doc.board;
       const assetsIn = (doc.assets && typeof doc.assets === 'object' && !Array.isArray(doc.assets)) ? doc.assets : {};
       const cache = new Map();
       const budget = { bytes: 0, limit: 260 * 1024 * 1024 };
-      const rawItems = rb.items.slice(0, 1000);
-      let skipped = Math.max(0, rb.items.length - rawItems.length);
       const items = [];
-      for (const raw of rawItems) {
-        let it = null;
-        try { it = await sanitizeImportedItem(raw, assetsIn, cache, budget); }
-        catch (err) { console.warn('Кнопка: предмет из файла пропущен', err); }
-        if (it) items.push(it); else skipped++;
+      let skipped = 0;
+      if (ver === 2) {
+        const rawMembers = rb.members.slice(0, 1000);
+        skipped += Math.max(0, rb.members.length - rawMembers.length);
+        for (const m of rawMembers) {
+          const blk = (m && typeof m === 'object') ? doc.blocks[String(m.blockId)] : null;
+          if (!blk || typeof blk !== 'object') { skipped++; continue; }
+          const placed = Number.isFinite(Number(m.x)) && Number.isFinite(Number(m.y));
+          const raw = Object.assign({}, blk);
+          if (placed) { raw.x = m.x; raw.y = m.y; raw.w = m.w; raw.h = m.h; raw.rot = m.rot; }
+          let it = null;
+          try { it = await sanitizeImportedItem(raw, assetsIn, cache, budget); }
+          catch (err) { console.warn('Кнопка: блок из файла пропущен', err); }
+          if (!it) { skipped++; continue; }
+          if (!placed) { delete it.x; delete it.y; delete it.w; delete it.h; delete it.rot; }
+          items.push(it);
+        }
+      } else {
+        const rawItems = rb.items.slice(0, 1000);
+        skipped += Math.max(0, rb.items.length - rawItems.length);
+        for (const raw of rawItems) {
+          let it = null;
+          try { it = await sanitizeImportedItem(raw, assetsIn, cache, budget); }
+          catch (err) { console.warn('Кнопка: предмет из файла пропущен', err); }
+          if (it) items.push(it); else skipped++;
+        }
       }
       const name = String(rb.name == null ? '' : rb.name).replace(/\s+/g, ' ').trim().slice(0, 60) || 'Импортированная доска';
-      const nb = { id: uid('b'), name, bg: BG_MARKS, items, createdAt: Date.now(), updatedAt: Date.now() };
       try { await flushSave(); } catch (_) {}
+      const nb = makeBoard(name);
       S.boards.push(nb);
-      let saveFailed = false;
-      if (S.db && !S.idbFailed) {
-        try { await idbPut('boards', nb); } catch (err) { saveFailed = true; console.warn('Кнопка: импортированная доска не сохранилась', err); }
-      }
+      addItemsToBoard(nb, items);
       closeShelf(false);
       closeExportMenu(false);
       await loadBoard(nb.id);
@@ -2396,7 +2722,6 @@
       if (skipped > 0 && n === 0) toast('Доска импортирована, но её предметы не удалось прочитать');
       else if (skipped > 0) toast('Доска импортирована: ' + pluralText(n, ['предмет', 'предмета', 'предметов']) + ', пропущено ' + skipped);
       else toast('Доска импортирована: ' + pluralText(n, ['предмет', 'предмета', 'предметов']));
-      if (saveFailed) toast('Доска открыта, но не сохранилась: возможно, закончилось место в хранилище');
       return true;
     } catch (err) {
       console.warn('Кнопка: импорт не удался', err);
@@ -3076,10 +3401,11 @@
 
   async function boot() {
     applyThemeUI();
-    let loaded = null, assetRecs = [], last = null, fail = false;
+    let loaded = null, blockRecs = [], assetRecs = [], last = null, fail = false;
     try {
       S.db = await openDB();
       loaded = await idbGetAll('boards');
+      blockRecs = await idbGetAll('blocks');
       assetRecs = await idbGetAll('assets');
       last = await idbGet('meta', 'lastBoardId');
     } catch (err) {
@@ -3087,22 +3413,55 @@
       fail = true;
     }
 
+    let needRewrite = false;
     if (fail) {
       S.db = null;
       S.idbFailed = true;
+      S.blocks = new Map();
       S.boards = [makeBoard('Моя доска')];
       S.board = S.boards[0];
+      rebuildViews(S.board);
     } else {
+      S.blocks = new Map();
+      for (const b of blockRecs || []) {
+        if (!b || typeof b !== 'object' || typeof b.id !== 'string' || !b.id) continue;
+        if (!EDITABLE.has(b.type) && b.type !== 'image' && b.type !== 'file') continue;
+        S.blocks.set(b.id, b);
+      }
       S.boards = [];
       for (const b of loaded || []) {
         if (!b || typeof b.id !== 'string' || !b.id) continue;
+        const now = Date.now();
+        const createdAt = Number(b.createdAt) || now;
+        const updatedAt = Number(b.updatedAt) || createdAt;
+        const members = [];
+        if (Array.isArray(b.members)) {
+          for (const m of b.members) {
+            if (!m || typeof m !== 'object' || typeof m.blockId !== 'string' || !S.blocks.has(m.blockId)) continue;
+            const mr = { blockId: m.blockId, addedAt: Number(m.addedAt) || createdAt };
+            if (isPlaced(m) && Number.isFinite(m.w) && Number.isFinite(m.h) && m.w >= 1 && m.h >= 1) {
+              mr.x = round1(m.x); mr.y = round1(m.y); mr.w = round1(m.w); mr.h = round1(m.h); mr.rot = round1(normRot(Number(m.rot) || 0));
+            }
+            members.push(mr);
+          }
+        } else if (Array.isArray(b.items)) {
+          // запасной путь, если в хранилище осталась доска старого формата
+          needRewrite = true;
+          for (const it of b.items) {
+            if (!validStoredItem(it)) continue;
+            const { block, member } = splitPlainItem(it);
+            block.createdAt = createdAt; block.updatedAt = now;
+            if (!S.blocks.has(block.id)) S.blocks.set(block.id, block);
+            member.addedAt = createdAt;
+            members.push(member);
+          }
+        }
+        const seen = new Set();
         S.boards.push({
           id: b.id,
           name: String(b.name == null ? '' : b.name).slice(0, 60),
-          bg: BG_MARKS,
-          items: Array.isArray(b.items) ? b.items.filter(validStoredItem) : [],
-          createdAt: Number(b.createdAt) || Date.now(),
-          updatedAt: Number(b.updatedAt) || Number(b.createdAt) || Date.now(),
+          members: members.filter(m => !seen.has(m.blockId) && seen.add(m.blockId)),
+          createdAt, updatedAt,
         });
       }
       for (const rec of assetRecs || []) {
@@ -3115,12 +3474,16 @@
       let start = null;
       if (last && typeof last.value === 'string') start = S.boards.find(b => b.id === last.value) || null;
       if (!start && S.boards.length) start = S.boards.slice().sort((a, b) => (b.updatedAt - a.updatedAt) || (b.createdAt - a.createdAt))[0];
-      if (!start) { start = makeBoard('Моя доска'); S.boards.push(start); }
+      let newBoard = false;
+      if (!start) { start = makeBoard('Моя доска'); S.boards.push(start); newBoard = true; }
       S.board = start;
+      rebuildViews(S.board);
+      if (newBoard) S.dirtyBoards.add(start.id);
+      if (needRewrite) S.dirtyAll = true;
       // Уборка осиротевших картинок (только на старте, когда нет истории отмены)
       try {
         const used = new Set();
-        for (const b of S.boards) for (const it of b.items) if (it.type === 'image' && it.assetId) used.add(it.assetId);
+        for (const b of S.blocks.values()) if (b.type === 'image' && b.assetId) used.add(b.assetId);
         for (const [id, a] of Array.from(S.assets)) {
           if (used.has(id)) continue;
           S.assets.delete(id);
@@ -3142,9 +3505,10 @@
     setStatus(fail ? 'error' : 'saved');
 
     if (!fail && S.db) {
-      try { await idbPut('meta', { key: 'lastBoardId', value: S.board.id }); } catch (_) {}
-      if (!loaded || !loaded.length) {
-        try { await idbPut('boards', S.board); } catch (err) { console.warn('Кнопка: не удалось сохранить стартовую доску', err); }
+      if (S.dirtyAll || S.dirtyBoards.size || S.dirtyBlocks.size) {
+        try { await flushSave(); } catch (err) { console.warn('Кнопка: не удалось сохранить стартовые данные', err); }
+      } else {
+        try { await idbSaveBatch({ meta: { key: 'lastBoardId', value: S.board.id } }); } catch (_) {}
       }
       try {
         if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
@@ -3164,6 +3528,7 @@
       if (!S.board) {
         S.boards = [makeBoard('Моя доска')];
         S.board = S.boards[0];
+        rebuildViews(S.board);
       }
       els.title.value = S.board.name || '';
       renderItems();
