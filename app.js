@@ -2977,13 +2977,47 @@
     els.boardsGrid.innerHTML = list.map(boardCardHtml).join('') + tile;
     if (els.homeBoardsSub) els.homeBoardsSub.textContent = pluralText(list.length, ['доска', 'доски', 'досок']);
   }
+  // Превью для карточки-«карты» общего пула (4:3, название снизу)
+  function gpoolPreviewHtml(b) {
+    if (b.type === 'note') {
+      const tone = PAPER[b.tone] ? b.tone : 'sand';
+      const text = String(b.text == null ? '' : b.text).replace(/\s+/g, ' ').trim() || 'Заметка';
+      return `<span class="gpool-prev gpool-prev-note" style="background:${PAPER[tone]}"><span>${escHtml(text)}</span></span>`;
+    }
+    if (b.type === 'text') {
+      const text = String(b.text == null ? '' : b.text).replace(/\s+/g, ' ').trim() || 'Текст';
+      return `<span class="gpool-prev gpool-prev-text"><span>${escHtml(text)}</span></span>`;
+    }
+    if (b.type === 'swatch') {
+      const hex = normHex(b.color);
+      const label = String(b.label || '').trim() || hex.toUpperCase();
+      return `<span class="gpool-prev gpool-prev-swatch" style="background:${escHtml(hex)}"><span>${escHtml(label)}</span></span>`;
+    }
+    if (b.type === 'image') {
+      const a = b.assetId ? S.assets.get(b.assetId) : null;
+      if (a && a.url) return `<span class="gpool-prev gpool-prev-image"><img src="${escHtml(a.url)}" alt="" draggable="false"></span>`;
+      return `<span class="gpool-prev">${icon('image')}</span>`;
+    }
+    if (b.type === 'link') {
+      const host = hostOf(b.url) || '';
+      const cap = String(b.title || '').trim() || host || 'Ссылка';
+      const sub = host && host.toLowerCase() !== cap.toLowerCase() ? `<small>${escHtml(host)}</small>` : '';
+      return `<span class="gpool-prev gpool-prev-link">${icon('link')}<b>${escHtml(cap)}</b>${sub}</span>`;
+    }
+    if (b.type === 'file') {
+      const ext = String(b.ext || extOf(b.name || '', '')).toUpperCase() || 'FILE';
+      const name = String(b.name || '').trim() || 'Файл';
+      return `<span class="gpool-prev gpool-prev-file"><b>${escHtml(ext)}</b><span>${escHtml(name)}</span></span>`;
+    }
+    return `<span class="gpool-prev">${icon(b.type || 'file')}</span>`;
+  }
   function homePoolCardHtml(b) {
     const name = poolSummary(b);
     return `<div class="gpool-card" role="listitem" tabindex="0" data-gpool-id="${escHtml(b.id)}" title="${escHtml(name)}">
-      ${poolThumbHtml(b)}
-      <span class="pool-info">
-        <span class="pool-type">${escHtml(TYPE_NAMES[b.type] || 'Блок')}</span>
-        <span class="pool-text">${escHtml(name)}</span>
+      ${gpoolPreviewHtml(b)}
+      <span class="gpool-info">
+        <span class="gpool-type">${escHtml(TYPE_NAMES[b.type] || 'Блок')}</span>
+        <span class="gpool-name">${escHtml(name)}</span>
       </span>
       <button class="ib danger pool-del" type="button" data-gpool-del="${escHtml(b.id)}" aria-label="Удалить блок" title="Удалить блок">${icon('trash')}</button>
     </div>`;
