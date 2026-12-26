@@ -697,23 +697,23 @@ body[data-view="board"] .home-only { display: none !important; }
 }
 .bcard-open:focus-visible { outline-offset: -3px; }
 .bcard-fan {
-  position: relative; display: block; height: 112px; flex: none; overflow: hidden; border-radius: 12px;
+  position: relative; display: block; height: 124px; flex: none; overflow: hidden; border-radius: 12px;
   background: var(--well);
   box-shadow: inset 0 1.5px 3px var(--key-shadow), inset 0 0 0 1px var(--line), 0 1px 0 var(--key-hi);
 }
 .bf-card {
-  position: absolute; left: 50%; top: 50%; width: 102px; height: 74px; border-radius: 9px; overflow: hidden;
+  position: absolute; left: 50%; top: 50%; width: 78px; height: 104px; border-radius: 8px; overflow: hidden;
   display: flex; align-items: center; justify-content: center; padding: 8px;
-  transform: translate(calc(-50% + var(--dx, 0px)), -50%) rotate(var(--rot, 0deg));
+  transform: translate(calc(-50% + var(--dx, 0px)), calc(-50% + var(--dy, 0px))) rotate(var(--rot, 0deg));
   z-index: var(--z, 1);
-  box-shadow: 0 1px 0 rgba(40, 30, 20, .28), 0 7px 12px -5px rgba(30, 22, 12, .5), inset 0 0 0 1px rgba(0, 0, 0, .08);
+  box-shadow: 0 1px 0 rgba(40, 30, 20, .32), 0 2px 4px rgba(30, 22, 12, .24), 0 11px 16px -6px rgba(30, 22, 12, .55), inset 0 0 0 1px rgba(0, 0, 0, .08);
   font: 600 9.5px/1.3 var(--font-ui); color: var(--ink-2);
   pointer-events: none; user-select: none;
 }
 .bf-note { align-items: flex-start; justify-content: flex-start; color: #241f1a; overflow: hidden; }
-.bf-note span { display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+.bf-note span { display: -webkit-box; -webkit-line-clamp: 6; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
 .bf-text { background: transparent; box-shadow: none; padding: 4px; font: 650 15px/1.15 var(--font-ui); letter-spacing: -.02em; color: var(--ink); text-align: center; }
-.bf-text span { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+.bf-text span { display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
 .bf-image { padding: 0; background: #b7b1a6; }
 .bf-image img { width: 100%; height: 100%; display: block; object-fit: cover; }
 .bf-swatch { background: var(--sw, #888); }
@@ -1097,8 +1097,8 @@ body.is-dragging, body.is-dragging * { cursor: grabbing !important; user-select:
   .home-head h2 { font-size: 19px; }
   .boards-grid { grid-template-columns: repeat(auto-fill, minmax(158px, 1fr)); gap: 10px; }
   .bcard, .bcard-new { min-height: 164px; border-radius: 16px; }
-  .bcard-fan { height: 92px; }
-  .bf-card { width: 86px; height: 62px; padding: 6px; }
+  .bcard-fan { height: 108px; }
+  .bf-card { width: 68px; height: 90px; padding: 6px; }
   .bf-text { font-size: 13px; }
   .bcard-open { padding: 9px 9px 9px; gap: 8px; }
   .bcard-name { font-size: 14px; }
@@ -1126,8 +1126,8 @@ body.is-dragging, body.is-dragging * { cursor: grabbing !important; user-select:
   .home-inner { padding: 14px 10px calc(80px + env(safe-area-inset-bottom)); }
   .boards-grid { grid-template-columns: 1fr 1fr; gap: 8px; }
   .bcard, .bcard-new { min-height: 152px; }
-  .bcard-fan { height: 84px; }
-  .bf-card { width: 78px; height: 56px; }
+  .bcard-fan { height: 104px; }
+  .bf-card { width: 64px; height: 85px; }
   .bf-text { font-size: 12px; }
   .bcard-name { font-size: 13.5px; }
   .bcard-meta { font-size: 10.5px; }

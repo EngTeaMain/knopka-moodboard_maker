@@ -2916,7 +2916,7 @@
 
   function fanCardHtml(b, p) {
     if (!b) return '';
-    const pos = `--dx:${p.dx}px;--rot:${p.rot}deg;--z:${p.z};`;
+    const pos = `--dx:${p.dx}px;--dy:${p.dy || 0}px;--rot:${p.rot}deg;--z:${p.z};`;
     if (b.type === 'note') {
       const tone = PAPER[b.tone] ? b.tone : 'sand';
       const text = String(b.text == null ? '' : b.text).replace(/\s+/g, ' ').trim() || 'Заметка';
@@ -2949,9 +2949,9 @@
   function boardFanHtml(b) {
     const blocks = sortedMemberBlocks(b).slice(0, 3);
     if (!blocks.length) return `<span class="bcard-fan-empty">${icon('inbox')}<span>Пока пусто</span></span>`;
-    const pos = blocks.length === 1 ? [{ dx: 0, rot: -2, z: 1 }]
-      : blocks.length === 2 ? [{ dx: 22, rot: 6, z: 2 }, { dx: -22, rot: -7, z: 1 }]
-      : [{ dx: 0, rot: 0, z: 3 }, { dx: -24, rot: -9, z: 2 }, { dx: 24, rot: 9, z: 1 }];
+    const pos = blocks.length === 1 ? [{ dx: 0, dy: -2, rot: -2, z: 1 }]
+      : blocks.length === 2 ? [{ dx: 15, dy: -4, rot: 6, z: 2 }, { dx: -16, dy: 4, rot: -7, z: 1 }]
+      : [{ dx: 0, dy: -3, rot: 0, z: 3 }, { dx: -21, dy: 4, rot: -8, z: 2 }, { dx: 21, dy: 4, rot: 8, z: 1 }];
     let html = '';
     for (let i = blocks.length - 1; i >= 0; i--) html += fanCardHtml(blocks[i], pos[i]);
     return html;
