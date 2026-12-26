@@ -51,10 +51,13 @@
   <symbol id="i-chev" viewBox="0 0 24 24"><path d="M6.5 9.5L12 15l5.5-5.5"/></symbol>
   <symbol id="i-rotate" viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.4-5.7M20 4v5h-5"/></symbol>
   <symbol id="i-file" viewBox="0 0 24 24"><path d="M6.5 3.5h7.5l4 4v13h-11.5z"/><path d="M14 3.5v4h4"/></symbol>
+  <symbol id="i-back" viewBox="0 0 24 24"><path d="M19 12H5M11 6l-6 6 6 6"/></symbol>
+  <symbol id="i-pencil" viewBox="0 0 24 24"><path d="M4 20h4l10.5-10.5-4-4L4 16z"/><path d="M13 7l4 4"/></symbol>
+  <symbol id="i-inbox" viewBox="0 0 24 24"><path d="M4 13l2.5-8h11L20 13v6H4z"/><path d="M4 13h5l1.5 2.5h3L15 13h5"/></symbol>
 </svg>
 
 <header class="topbar" id="topbar">
-  <div class="brand" aria-label="Кнопка — мудборд">
+  <a class="brand" id="brand-link" href="#/" aria-label="Кнопка — все доски" title="Все доски">
     <svg class="brand-pin" viewBox="0 0 32 32" aria-hidden="true">
       <rect x="2.5" y="2.5" width="27" height="27" rx="8" fill="#d8d3c9"/>
       <rect x="3" y="2" width="26" height="25.5" rx="7.5" fill="#f3f0ea"/>
@@ -66,18 +69,21 @@
       <ellipse cx="13.8" cy="11.9" rx="2.1" ry="1.3" transform="rotate(-28 13.8 11.9)" fill="#ff9a80" opacity=".85"/>
     </svg>
     <span class="brand-word">КНОПКА</span>
-  </div>
-  <span class="topbar-seam" aria-hidden="true"></span>
-  <input id="board-title" class="board-title" maxlength="60" aria-label="Название доски" placeholder="Без названия" autocomplete="off" spellcheck="false" value="Моя доска">
+  </a>
+  <button class="btn-key btn-back board-only tip tip-b" id="back-btn" type="button" data-tip="Все доски" aria-label="Все доски">
+    <svg class="ic"><use href="#i-back"/></svg>
+  </button>
+  <span class="topbar-seam board-only" aria-hidden="true"></span>
+  <input id="board-title" class="board-title board-only" maxlength="60" aria-label="Название доски" placeholder="Без названия" autocomplete="off" spellcheck="false" value="Моя доска">
 
   <div class="topbar-spacer"></div>
 
   <div class="topbar-actions">
-    <button class="btn-key btn-shelf tip tip-b" id="shelf-btn" type="button" data-tip="Все доски" aria-haspopup="dialog" aria-expanded="false">
-      <svg class="ic"><use href="#i-shelf"/></svg><span class="btn-label">Полка</span>
+    <button class="btn-key home-only tip tip-b" id="home-import-btn" type="button" data-tip="Импорт .knopka" aria-label="Импорт .knopka">
+      <svg class="ic"><use href="#i-open"/></svg><span class="btn-label">Импорт</span>
     </button>
 
-    <div class="key-group" role="group" aria-label="История">
+    <div class="key-group board-only" role="group" aria-label="История">
       <button class="btn-key key-sm tip tip-b" id="undo-btn" type="button" data-tip="Отменить · Ctrl+Z" aria-label="Отменить" disabled>
         <svg class="ic"><use href="#i-undo"/></svg>
       </button>
@@ -86,7 +92,7 @@
       </button>
     </div>
 
-    <div class="menu-wrap">
+    <div class="menu-wrap board-only">
       <button class="btn-key btn-export tip tip-b" id="export-btn" type="button" data-tip="PNG, файл доски, импорт" aria-haspopup="menu" aria-expanded="false" aria-controls="export-menu">
         <svg class="ic"><use href="#i-export"/></svg><span class="btn-label">Экспорт</span><svg class="ic ic-chev"><use href="#i-chev"/></svg>
       </button>
@@ -118,6 +124,31 @@
   </div>
 </header>
 
+<main id="home" class="home" hidden>
+  <div class="home-inner">
+    <section class="home-section" aria-labelledby="home-boards-title">
+      <header class="home-head">
+        <h1 id="home-boards-title">Доски</h1>
+        <span class="home-sub" id="home-boards-sub"></span>
+      </header>
+      <div class="boards-grid" id="boards-grid" role="list"></div>
+    </section>
+    <section class="home-section home-pool" id="home-pool" aria-labelledby="home-pool-title">
+      <header class="home-head">
+        <h2 id="home-pool-title">Общий пул</h2>
+        <span class="home-sub" id="home-pool-sub"></span>
+      </header>
+      <p class="home-pool-lede">Блоки, которые ещё не попали ни в одну доску. Перетащите карточку на доску или бросьте сюда файлы, текст и ссылки.</p>
+      <div class="home-pool-list" id="home-pool-list" role="list"></div>
+      <div class="home-pool-empty" id="home-pool-empty">Пока пусто. Бросьте сюда файлы, текст или ссылку — или добавьте блок в доску и уберите его в пул.</div>
+    </section>
+  </div>
+</main>
+
+<div class="trash-zone home-only" id="trash-zone" aria-label="Корзина">
+  <svg class="ic" aria-hidden="true"><use href="#i-trash"/></svg><span>Перетащите сюда, чтобы удалить</span>
+</div>
+
 <main id="board" class="board" data-tool="select" data-bg="marks" aria-label="Холст доски">
   <div id="world" class="world"></div>
   <div id="marquee" class="marquee" hidden></div>
@@ -147,16 +178,16 @@
       <span><kbd>0</kbd> показать всё</span>
     </div>
   </section>
-
-  <div id="drop-veil" class="drop-veil" aria-hidden="true">
-    <div class="drop-card">
-      <span class="drop-ico"><svg class="ic"><use href="#i-plus"/></svg></span>
-      <span>Отпустите — прикрепим к доске</span>
-    </div>
-  </div>
 </main>
 
-<section id="pool" class="pool is-empty" aria-label="Пул доски">
+<div id="drop-veil" class="drop-veil" aria-hidden="true">
+  <div class="drop-card">
+    <span class="drop-ico"><svg class="ic"><use href="#i-plus"/></svg></span>
+    <span id="drop-text">Отпустите — прикрепим к доске</span>
+  </div>
+</div>
+
+<section id="pool" class="pool is-empty board-only" aria-label="Пул доски">
   <header class="pool-head">
     <button class="pool-toggle" id="pool-toggle" type="button" aria-expanded="true" aria-controls="pool-body" title="Свернуть или развернуть пул">
       <span>Пул доски</span>
@@ -173,7 +204,7 @@
 
 <div class="fan" id="fan" role="menu" aria-label="Добавить в доску" hidden></div>
 
-<nav class="rail" id="rail" aria-label="Инструменты">
+<nav class="rail board-only" id="rail" aria-label="Инструменты">
   <button class="rail-key tip tip-r is-on" type="button" data-tool="select" data-tip="Выделять · V" aria-label="Выделять (V)" aria-pressed="true">
     <svg class="ic"><use href="#i-cursor"/></svg>
   </button>
@@ -198,34 +229,20 @@
   </button>
 </nav>
 
-<div class="inspector" id="inspector" role="toolbar" aria-label="Оформление"></div>
+<div class="inspector board-only" id="inspector" role="toolbar" aria-label="Оформление"></div>
 
-<div class="status" id="status" data-state="saved" role="status" aria-live="polite">
+<div class="status board-only" id="status" data-state="saved" role="status" aria-live="polite">
   <span class="led" aria-hidden="true"></span><span id="status-text">Сохранено</span>
   <span class="status-sep" aria-hidden="true"></span><span id="count-text">0 предметов</span>
 </div>
 
-<div class="zoomer" id="zoomer" role="group" aria-label="Масштаб">
+<div class="zoomer board-only" id="zoomer" role="group" aria-label="Масштаб">
   <button class="zoom-btn" id="zoom-out" type="button" aria-label="Уменьшить" title="Уменьшить (Ctrl −)"><svg class="ic"><use href="#i-minus"/></svg></button>
   <button class="zoom-val" id="zoom-val" type="button" aria-label="Сбросить масштаб до 100%" title="Сбросить до 100% (1)">100%</button>
   <button class="zoom-btn" id="zoom-in" type="button" aria-label="Увеличить" title="Увеличить (Ctrl +)"><svg class="ic"><use href="#i-plus"/></svg></button>
   <span class="zoom-sep" aria-hidden="true"></span>
   <button class="zoom-btn" id="zoom-fit" type="button" aria-label="Показать всё" title="Показать всё (0)"><svg class="ic"><use href="#i-fit"/></svg></button>
 </div>
-
-<div class="scrim" id="scrim"></div>
-<aside class="shelf" id="shelf" aria-label="Полка досок" aria-hidden="true" inert>
-  <header class="shelf-head">
-    <div>
-      <h2>Полка</h2>
-      <p>Доски на этом компьютере</p>
-    </div>
-    <button class="icon-btn" id="shelf-close" type="button" aria-label="Закрыть полку"><svg class="ic"><use href="#i-close"/></svg></button>
-  </header>
-  <button class="btn-primary shelf-new" id="new-board" type="button"><svg class="ic"><use href="#i-plus"/></svg><span>Новая доска</span></button>
-  <div class="shelf-list" id="shelf-list"></div>
-  <footer class="shelf-foot">Всё хранится в этом браузере. Для переноса на другой компьютер используйте экспорт <b>.knopka</b>.</footer>
-</aside>
 
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
@@ -246,6 +263,19 @@
     <div class="dialog-actions">
       <button class="btn-ghost" type="button" data-close-dialog>Отмена</button>
       <button class="btn-primary" type="submit">Прикрепить</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="rename-dialog" class="paper-dialog" aria-labelledby="rename-title">
+  <form id="rename-form" class="dialog-card" novalidate>
+    <h2 id="rename-title">Переименовать доску</h2>
+    <label class="field">Название
+      <input id="rename-input" name="name" type="text" maxlength="60" placeholder="Без названия" autocomplete="off" spellcheck="false">
+    </label>
+    <div class="dialog-actions">
+      <button class="btn-ghost" type="button" data-close-rename>Отмена</button>
+      <button class="btn-primary" type="submit">Сохранить</button>
     </div>
   </form>
 </dialog>

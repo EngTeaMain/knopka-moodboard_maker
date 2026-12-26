@@ -80,14 +80,17 @@
   const els = {
     root: document.documentElement,
     board: $('#board'), world: $('#world'), marquee: $('#marquee'), empty: $('#empty'), dropVeil: $('#drop-veil'),
-    title: $('#board-title'), shelfBtn: $('#shelf-btn'), undoBtn: $('#undo-btn'), redoBtn: $('#redo-btn'),
+    title: $('#board-title'), backBtn: $('#back-btn'), brandLink: $('#brand-link'), undoBtn: $('#undo-btn'), redoBtn: $('#redo-btn'),
     exportBtn: $('#export-btn'), exportMenu: $('#export-menu'), themeToggle: $('#theme-toggle'),
     rail: $('#rail'), inspector: $('#inspector'),
     status: $('#status'), statusText: $('#status-text'), countText: $('#count-text'),
     pool: $('#pool'), poolToggle: $('#pool-toggle'), poolBody: $('#pool-body'), poolEmpty: $('#pool-empty'),
     poolList: $('#pool-list'), poolCount: $('#pool-count'), poolHint: $('#pool-hint'), fan: $('#fan'),
     zoomOut: $('#zoom-out'), zoomIn: $('#zoom-in'), zoomVal: $('#zoom-val'), zoomFit: $('#zoom-fit'),
-    scrim: $('#scrim'), shelf: $('#shelf'), shelfClose: $('#shelf-close'), newBoard: $('#new-board'), shelfList: $('#shelf-list'),
+    home: $('#home'), boardsGrid: $('#boards-grid'), homeBoardsSub: $('#home-boards-sub'),
+    homePool: $('#home-pool'), homePoolList: $('#home-pool-list'), homePoolEmpty: $('#home-pool-empty'), homePoolSub: $('#home-pool-sub'),
+    homeImportBtn: $('#home-import-btn'), trashZone: $('#trash-zone'), dropText: $('#drop-text'),
+    renameDialog: $('#rename-dialog'), renameForm: $('#rename-form'), renameInput: $('#rename-input'),
     toast: $('#toast'), fileInput: $('#file-input'), importInput: $('#import-input'),
     linkDialog: $('#link-dialog'), linkForm: $('#link-form'), linkUrl: $('#link-url'), linkTitle: $('#link-title'), linkError: $('#link-error'),
     confirmDialog: $('#confirm-dialog'), confirmTitle: $('#confirm-title'), confirmText: $('#confirm-text'),
@@ -116,7 +119,6 @@
     gesture: null,            // активный жест указателя
     marquee: null,
     menuOpen: false,
-    shelfOpen: false,
     space: false,
     saveTimer: 0,
     saveSeq: 0,
@@ -136,6 +138,9 @@
     longPress: null,
     fan: null,
     suppressPoolClick: false,
+    homeDrag: null,
+    renameBoardId: null,
+    pendingFocusTitle: false,
   };
 
   // ---------- IndexedDB ----------
@@ -745,7 +750,7 @@
   function openBoardFromTag(id) {
     if (!id || !S.board || id === S.board.id) return;
     if (!S.boards.some(b => b.id === id)) return;
-    loadBoard(id).catch(err => { console.warn('Кнопка: не удалось открыть доску по тегу', err); toast('Не удалось открыть доску'); });
+    openBoardRoute(id);
   }
   function onBoardTagClick(e) {
     const tag = e.target && e.target.closest ? e.target.closest('.tag') : null;
@@ -1286,6 +1291,7 @@
     updateEmpty();
     updateCount();
     updateHistoryUI();
+    if (S.view === 'home') renderHome();
     scheduleSave();
   }
   function doUndo() {
@@ -2370,16 +2376,13 @@
       if (e.key === 'Escape') { e.preventDefault(); closeExportMenu(true); }
       return;
     }
-    if (S.shelfOpen) {
-      if (e.key === 'Escape') { e.preventDefault(); closeShelf(true); }
-      return;
-    }
     const mod = modKey(e);
     if (mod) {
       const k = e.key.toLowerCase();
       if (!e.altKey) {
         if (k === 'z' && !e.shiftKey) { e.preventDefault(); endNudgeBurst(); doUndo(); return; }
         if ((k === 'z' && e.shiftKey) || k === 'y') { e.preventDefault(); endNudgeBurst(); doRedo(); return; }
+        if (S.view !== 'board') return;
         if (k === 'd') { e.preventDefault(); endNudgeBurst(); if (S.selection.size) duplicateSelection(); return; }
         if (k === 'a') { e.preventDefault(); selectAll(); return; }
         if (k === '0') { e.preventDefault(); fitView(); return; }
@@ -2388,6 +2391,7 @@
       }
       return;
     }
+    if (S.view !== 'board' || !S.board) return;
     if (e.code === 'Space' || e.key === ' ') {
       if (t.closest && t.closest('button, a, [role="button"]')) return; // не мешаем нативной активации с клавиатуры
       e.preventDefault();
@@ -2451,6 +2455,7 @@
     cancelLongPress();
     if (S.gesture) finishGesture(true);
     finishPoolDrag(true);
+    cancelHomeDrag();
     closeFan(false);
   }
 
@@ -2576,6 +2581,7 @@
       await importBoardFile(files[0]);
       return;
     }
+    const toPool = S.view === 'home' || !S.board;
     const before = snapshot();
     const base = center || nextSpawn(0.6);
     const items = [];
@@ -2598,6 +2604,13 @@
       }
     }
     if (!items.length) return;
+    if (toPool) {
+      const added = addPoolBlocks(items, before);
+      if (added.length) toast(added.length > 1
+        ? 'В общий пул добавлено: ' + pluralText(added.length, ['блок', 'блока', 'блоков'])
+        : 'Блок добавлен в общий пул');
+      return;
+    }
     layoutGrid(items, base);
     addItemsBatch(items, before);
   }
@@ -2734,6 +2747,13 @@
       if (imgUrls.length) toast('Не удалось загрузить картинку: сайт запрещает загрузку. Сохраните её или перетащите файлом.');
       return [];
     }
+    if (S.view === 'home' || !S.board) {
+      const added = addPoolBlocks(items, before);
+      if (added.length) toast(added.length > 1
+        ? 'В общий пул добавлено: ' + pluralText(added.length, ['блок', 'блока', 'блоков'])
+        : 'Блок добавлен в общий пул');
+      return added;
+    }
     layoutGrid(items, base);
     const views = addItemsBatch(items, before);
     const plainNote = items.find(i => i.type === 'note');
@@ -2745,7 +2765,7 @@
   function onPaste(e) {
     const t = e.target;
     if (isTypingTarget(t)) return;
-    if (document.querySelector('dialog[open]') || S.shelfOpen || !S.board) return;
+    if (document.querySelector('dialog[open]')) return;
     const cd = e.clipboardData;
     if (!cd) return;
     const files = [];
@@ -2771,6 +2791,7 @@
   // ---------- Перетаскивание извне ----------
   let dragDepth = 0;
   function showDropVeil() {
+    if (els.dropText) els.dropText.textContent = S.view === 'home' ? 'Отпустите — добавим в общий пул' : 'Отпустите — прикрепим к доске';
     els.dropVeil.classList.add('is-on');
     els.dropVeil.setAttribute('aria-hidden', 'false');
   }
@@ -2785,7 +2806,7 @@
     return Array.from(dt.types || []);
   }
   function canAcceptDrag(e) {
-    if (document.querySelector('dialog[open]') || S.shelfOpen) return false;
+    if (document.querySelector('dialog[open]')) return false;
     const types = dragTypes(e);
     return types.includes('Files') || types.includes('text/html') || types.includes('text/uri-list') || types.includes('text/plain');
   }
@@ -2863,86 +2884,403 @@
     if (d.toDateString() === y.toDateString()) return 'вчера';
     return dateFmt.format(d).replace('.', '');
   }
-  function thumbHTML(board) {
-    const items = placedViews(board);
-    if (!items.length) return '<span class="thumb" aria-hidden="true"><span class="thumb-empty"></span></span>';
-    const bb = bboxOfItems(items);
-    const pad = 10;
-    const bw = Math.max(1, bb.w + pad * 2), bh = Math.max(1, bb.h + pad * 2);
-    const scale = Math.min(82 / bw, 54 / bh);
-    const offX = (82 - bw * scale) / 2, offY = (54 - bh * scale) / 2;
+  // ---------- Главный экран: доски, веер, общий пул, корзина ----------
+  function boardHash(id) { return '#/b/' + encodeURIComponent(id); }
+
+  function fanCardHtml(b, p) {
+    if (!b) return '';
+    const pos = `--dx:${p.dx}px;--rot:${p.rot}deg;--z:${p.z};`;
+    if (b.type === 'note') {
+      const tone = PAPER[b.tone] ? b.tone : 'sand';
+      const text = String(b.text == null ? '' : b.text).replace(/\s+/g, ' ').trim() || 'Заметка';
+      return `<span class="bf-card bf-note" style="${pos}background:${PAPER[tone]}"><span>${escHtml(text)}</span></span>`;
+    }
+    if (b.type === 'text') {
+      const text = String(b.text == null ? '' : b.text).replace(/\s+/g, ' ').trim() || 'Текст';
+      return `<span class="bf-card bf-text" style="${pos}"><span>${escHtml(text)}</span></span>`;
+    }
+    if (b.type === 'swatch') {
+      const label = String(b.label || '').trim() || String(b.color || '').toUpperCase();
+      return `<span class="bf-card bf-swatch" style="${pos}--sw:${normHex(b.color)}">${label ? `<span>${escHtml(label)}</span>` : ''}</span>`;
+    }
+    if (b.type === 'image') {
+      const a = b.assetId ? S.assets.get(b.assetId) : null;
+      if (a && a.url) return `<span class="bf-card bf-image" style="${pos}"><img src="${escHtml(a.url)}" alt="" draggable="false"></span>`;
+      return `<span class="bf-card bf-plain" style="${pos}">${icon('image')}</span>`;
+    }
+    if (b.type === 'link') {
+      const cap = String(b.title || '').trim() || hostOf(b.url) || 'Ссылка';
+      return `<span class="bf-card bf-link" style="${pos}">${icon('link')}<span class="bf-cap">${escHtml(cap)}</span></span>`;
+    }
+    if (b.type === 'file') {
+      const ext = String(b.ext || extOf(b.name || '', '')).toUpperCase() || 'FILE';
+      const cap = String(b.name || '').trim() || 'Файл';
+      return `<span class="bf-card bf-file" style="${pos}"><b>${escHtml(ext)}</b><span class="bf-cap">${escHtml(cap)}</span></span>`;
+    }
+    return `<span class="bf-card bf-plain" style="${pos}">${icon(b.type || 'file')}</span>`;
+  }
+  function boardFanHtml(b) {
+    const blocks = sortedMemberBlocks(b).slice(0, 3);
+    if (!blocks.length) return `<span class="bcard-fan-empty">${icon('inbox')}<span>Пока пусто</span></span>`;
+    const pos = blocks.length === 1 ? [{ dx: 0, rot: -2, z: 1 }]
+      : blocks.length === 2 ? [{ dx: 22, rot: 6, z: 2 }, { dx: -22, rot: -7, z: 1 }]
+      : [{ dx: 0, rot: 0, z: 3 }, { dx: -24, rot: -9, z: 2 }, { dx: 24, rot: 9, z: 1 }];
     let html = '';
-    for (const it of items.slice(0, 16)) {
-      const b = itemAABB(it);
-      const l = offX + (b.minX - bb.minX + pad) * scale;
-      const t = offY + (b.minY - bb.minY + pad) * scale;
-      const w = Math.max(2.5, (b.maxX - b.minX) * scale);
-      const h = Math.max(2.5, (b.maxY - b.minY) * scale);
-      let style = 'background:#9a958c;';
-      if (it.type === 'image') {
-        const a = S.assets.get(it.assetId);
-        style = (a && a.url)
-          ? `background-image:url(${escHtml(a.url)});background-size:cover;background-position:center;background-color:#b7b1a6;`
-          : 'background:#c3bdb2;';
-      } else if (it.type === 'note') style = `background:${PAPER[it.tone] || PAPER.sand};`;
-      else if (it.type === 'swatch') style = `background:${normHex(it.color)};`;
-      else if (it.type === 'text') style = 'background:rgba(140,133,122,.55);';
-      else if (it.type === 'link') style = `background:${it.tone === 'graphite' ? '#33373a' : it.tone === 'coral' ? '#efb7a4' : '#d8cfbf'};`;
-      html += `<span class="thumb-i" style="left:${l.toFixed(1)}px;top:${t.toFixed(1)}px;width:${w.toFixed(1)}px;height:${h.toFixed(1)}px;${style}"></span>`;
-    }
-    return `<span class="thumb" aria-hidden="true">${html}</span>`;
+    for (let i = blocks.length - 1; i >= 0; i--) html += fanCardHtml(blocks[i], pos[i]);
+    return html;
   }
-
-  function renderShelf() {
-    if (!S.board) return;
+  function boardCardHtml(b) {
+    const name = boardName(b);
+    const n = (b.members || []).length;
+    const meta = pluralText(n, ['блок', 'блока', 'блоков']) + ' · ' + formatBoardDate(b.updatedAt || b.createdAt);
+    return `<article class="bcard" role="listitem" data-board-id="${escHtml(b.id)}">
+      <a class="bcard-open" href="${escHtml(boardHash(b.id))}" data-open-board="${escHtml(b.id)}" aria-label="Открыть доску «${escHtml(name)}»">
+        <span class="bcard-fan" aria-hidden="true">${boardFanHtml(b)}</span>
+        <span class="bcard-info"><span class="bcard-name">${escHtml(name)}</span><span class="bcard-meta">${escHtml(meta)}</span></span>
+      </a>
+      <span class="bcard-actions">
+        <button class="bcard-act" type="button" data-rename-board="${escHtml(b.id)}" aria-label="Переименовать доску «${escHtml(name)}»" title="Переименовать">${icon('pencil')}</button>
+        <button class="bcard-act danger" type="button" data-del-board="${escHtml(b.id)}" aria-label="Удалить доску «${escHtml(name)}»" title="Удалить">${icon('trash')}</button>
+      </span>
+    </article>`;
+  }
+  function renderHomeBoards() {
     const list = S.boards.slice().sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0) || (b.createdAt || 0) - (a.createdAt || 0));
-    const parts = [];
-    for (const b of list) {
-      const n = (b.members || []).length;
-      const cur = S.board.id === b.id;
-      const name = (b.name && b.name.trim()) ? b.name.trim() : 'Без названия';
-      const meta = pluralText(n, ['предмет', 'предмета', 'предметов']) + ' · ' + formatBoardDate(b.updatedAt || b.createdAt);
-      parts.push(`<div class="shelf-card${cur ? ' is-current' : ''}" role="listitem">
-        <button class="shelf-open" type="button" data-open-board="${escHtml(b.id)}"${cur ? ' aria-current="true"' : ''}>
-          ${thumbHTML(b)}
-          <span class="shelf-info"><span class="shelf-name">${escHtml(name)}</span><span class="shelf-meta">${escHtml(meta)}</span></span>
-        </button>
-        <button class="shelf-del ib danger" type="button" data-del-board="${escHtml(b.id)}" aria-label="Удалить доску «${escHtml(name)}»" title="Удалить доску">${icon('trash')}</button>
-      </div>`);
+    const tile = `<button class="bcard-new" type="button" role="listitem" data-new-board><span class="bcard-new-plus">${icon('plus')}</span><span>Новая доска</span></button>`;
+    els.boardsGrid.innerHTML = list.map(boardCardHtml).join('') + tile;
+    if (els.homeBoardsSub) els.homeBoardsSub.textContent = pluralText(list.length, ['доска', 'доски', 'досок']);
+  }
+  function homePoolCardHtml(b) {
+    const name = poolSummary(b);
+    return `<div class="gpool-card" role="listitem" tabindex="0" data-gpool-id="${escHtml(b.id)}" title="${escHtml(name)}">
+      ${poolThumbHtml(b)}
+      <span class="pool-info">
+        <span class="pool-type">${escHtml(TYPE_NAMES[b.type] || 'Блок')}</span>
+        <span class="pool-text">${escHtml(name)}</span>
+      </span>
+      <button class="ib danger pool-del" type="button" data-gpool-del="${escHtml(b.id)}" aria-label="Удалить блок" title="Удалить блок">${icon('trash')}</button>
+    </div>`;
+  }
+  function renderHomePool() {
+    const list = globalPoolBlocks();
+    els.homePoolList.innerHTML = list.map(homePoolCardHtml).join('');
+    els.homePoolList.hidden = list.length === 0;
+    els.homePoolEmpty.hidden = list.length > 0;
+    if (els.homePoolSub) els.homePoolSub.textContent = list.length ? pluralText(list.length, ['блок', 'блока', 'блоков']) : '';
+  }
+  function renderHome() {
+    renderHomeBoards();
+    renderHomePool();
+  }
+  function addPoolBlocks(plainItems, before) {
+    const added = [];
+    for (const raw of plainItems || []) {
+      if (!raw || typeof raw !== 'object') continue;
+      added.push(addPoolBlock(raw));
     }
-    els.shelfList.innerHTML = parts.join('');
-    els.shelfList.setAttribute('role', 'list');
+    if (added.length) {
+      pushUndo(before);
+      scheduleSave();
+      renderHome();
+    }
+    return added;
+  }
+  async function deleteGlobalPoolBlock(id, opts = {}) {
+    const b = S.blocks.get(id);
+    if (!b) return false;
+    if (opts.confirm) {
+      const ok = await askConfirm({
+        title: 'Удалить блок?',
+        text: `Блок «${poolSummary(b)}» будет удалён с этого компьютера. Отменить это будет нельзя.`,
+        okLabel: 'Удалить', cancelLabel: 'Оставить',
+      });
+      if (!ok) return false;
+    }
+    if (!S.blocks.has(id)) return false;
+    const prev = snapshot();
+    deleteBlockRecord(id);
+    pushUndo(prev);
+    scheduleSave();
+    renderHome();
+    toast('Блок удалён');
+    return true;
+  }
+  function openRenameDialog(id) {
+    const b = S.boards.find(x => x.id === id);
+    if (!b) return;
+    S.renameBoardId = id;
+    els.renameInput.value = b.name || '';
+    if (els.renameDialog && typeof els.renameDialog.showModal === 'function') {
+      if (!els.renameDialog.open) els.renameDialog.showModal();
+    } else if (els.renameDialog) els.renameDialog.setAttribute('open', '');
+    setTimeout(() => { try { els.renameInput.focus({ preventScroll: true }); els.renameInput.select(); } catch (_) {} }, 0);
+  }
+  function closeRenameDialog() {
+    S.renameBoardId = null;
+    if (els.renameDialog && els.renameDialog.open) {
+      try { els.renameDialog.close('cancel'); } catch (_) { els.renameDialog.removeAttribute('open'); }
+    }
+  }
+  function submitRename() {
+    const id = S.renameBoardId;
+    const b = id ? S.boards.find(x => x.id === id) : null;
+    const name = String(els.renameInput.value || '').replace(/\s+/g, ' ').trim().slice(0, 60) || 'Без названия';
+    S.renameBoardId = null;
+    try { els.renameDialog.close('ok'); } catch (_) { try { els.renameDialog.removeAttribute('open'); } catch (__) {} }
+    if (!b || b.name === name) return;
+    const prev = snapshot();
+    b.name = name;
+    touchBoard(b);
+    if (S.board && S.board.id === b.id) els.title.value = b.name;
+    pushUndo(prev);
+    scheduleSave();
+    renderHome();
+    toast('Доска переименована');
+  }
+  async function confirmDeleteBoard(id) {
+    const b = S.boards.find(x => x.id === id);
+    if (!b) return;
+    const name = boardName(b);
+    const ids = new Set((b.members || []).map(m => m.blockId));
+    let removed = 0;
+    for (const bid of ids) if (!S.boards.some(o => o.id !== id && findMember(o, bid))) removed++;
+    const kept = ids.size - removed;
+    let text;
+    if (!ids.size) text = `Пустая доска «${name}» будет удалена с этого компьютера.`;
+    else {
+      text = `Доска «${name}» будет удалена с этого компьютера.`;
+      if (removed) text += ` Её блоки (${pluralText(removed, ['блок', 'блока', 'блоков'])}) тоже удалятся.`;
+      if (kept) text += ` Блоки, которые есть в других досках (${kept}), останутся.`;
+    }
+    const ok = await askConfirm({ title: 'Удалить доску?', text: text + ' Отменить это будет нельзя.', okLabel: 'Удалить доску', cancelLabel: 'Оставить' });
+    if (!ok) return;
+    await deleteBoard(id);
+  }
+  function onBoardsGridClick(e) {
+    const t = e.target;
+    if (!t || !t.closest) return;
+    const del = t.closest('[data-del-board]');
+    if (del) {
+      e.preventDefault(); e.stopPropagation();
+      confirmDeleteBoard(del.dataset.delBoard).catch(err => { console.warn('Кнопка: не удалось удалить доску', err); toast('Не удалось удалить доску'); });
+      return;
+    }
+    const ren = t.closest('[data-rename-board]');
+    if (ren) { e.preventDefault(); e.stopPropagation(); openRenameDialog(ren.dataset.renameBoard); return; }
+    const nw = t.closest('[data-new-board]');
+    if (nw) {
+      e.preventDefault();
+      createNewBoard().catch(err => { console.warn('Кнопка: не удалось создать доску', err); toast('Не удалось создать доску'); });
+    }
+  }
+  function onHomePoolClick(e) {
+    const t = e.target;
+    if (!t || !t.closest) return;
+    const del = t.closest('[data-gpool-del]');
+    if (del) {
+      e.stopPropagation();
+      deleteGlobalPoolBlock(del.dataset.gpoolDel, { confirm: true }).catch(err => { console.warn('Кнопка: не удалось удалить блок', err); toast('Не удалось удалить блок'); });
+    }
+  }
+  function onHomePoolKeyDown(e) {
+    const t = e.target;
+    const card = t && t.closest ? t.closest('[data-gpool-id]') : null;
+    if (!card || !els.homePoolList.contains(card)) return;
+    if (t.closest('button')) return;
+    if (e.key === 'Delete' || e.key === 'Backspace') {
+      e.preventDefault();
+      deleteGlobalPoolBlock(card.dataset.gpoolId, { confirm: true }).catch(() => toast('Не удалось удалить блок'));
+    }
+  }
+  function homeDropTargetAt(x, y) {
+    const out = { boardId: null, trash: false };
+    const tz = els.trashZone ? els.trashZone.getBoundingClientRect() : null;
+    if (tz && tz.width && x >= tz.left && x <= tz.right && y >= tz.top && y <= tz.bottom) { out.trash = true; return out; }
+    const hit = document.elementFromPoint(x, y);
+    const card = hit && hit.closest ? hit.closest('.bcard[data-board-id]') : null;
+    if (card && els.boardsGrid.contains(card)) out.boardId = card.dataset.boardId;
+    return out;
+  }
+  function cancelHomeDrag() {
+    const d = S.homeDrag;
+    if (!d) return;
+    S.homeDrag = null;
+    try { d.card.releasePointerCapture(d.pointerId); } catch (_) {}
+    d.card.classList.remove('is-drag-origin');
+    document.body.classList.remove('is-dragging-home');
+    if (d.overEl) d.overEl.classList.remove('is-drop-target');
+    if (els.trashZone) els.trashZone.classList.remove('is-over');
+    if (d.ghost) d.ghost.remove();
+  }
+  function onHomePoolPointerDown(e) {
+    if (S.homeDrag || S.poolDrag) return;
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    const t = e.target;
+    if (t && t.closest && t.closest('button')) return;
+    const card = t && t.closest ? t.closest('[data-gpool-id]') : null;
+    if (!card || !els.homePoolList.contains(card)) return;
+    S.homeDrag = {
+      pointerId: e.pointerId, id: card.dataset.gpoolId, card,
+      startX: e.clientX, startY: e.clientY, x: e.clientX, y: e.clientY,
+      active: false, ghost: null, overEl: null, overTrash: false,
+    };
+    try { card.setPointerCapture(e.pointerId); } catch (_) {}
+  }
+  function onHomePoolPointerMove(e) {
+    const d = S.homeDrag;
+    if (!d || e.pointerId !== d.pointerId) return;
+    d.x = e.clientX; d.y = e.clientY;
+    if (!d.active) {
+      if (Math.hypot(e.clientX - d.startX, e.clientY - d.startY) < 6) return;
+      const b = S.blocks.get(d.id);
+      if (!b) { cancelHomeDrag(); return; }
+      d.active = true;
+      d.card.classList.add('is-drag-origin');
+      document.body.classList.add('is-dragging-home');
+      const g = document.createElement('div');
+      g.className = 'pool-ghost';
+      g.innerHTML = `<span class="pool-ghost-ic">${poolThumbInner(b)}</span><span>${escHtml(poolSummary(b))}</span>`;
+      document.body.appendChild(g);
+      d.ghost = g;
+    }
+    e.preventDefault();
+    d.ghost.style.left = e.clientX + 'px';
+    d.ghost.style.top = e.clientY + 'px';
+    const tgt = homeDropTargetAt(e.clientX, e.clientY);
+    const cardEl = tgt.boardId ? els.boardsGrid.querySelector('.bcard[data-board-id="' + tgt.boardId + '"]') : null;
+    if (d.overEl !== cardEl) {
+      if (d.overEl) d.overEl.classList.remove('is-drop-target');
+      if (cardEl) cardEl.classList.add('is-drop-target');
+      d.overEl = cardEl;
+    }
+    if (d.overTrash !== tgt.trash) {
+      d.overTrash = tgt.trash;
+      els.trashZone.classList.toggle('is-over', tgt.trash);
+    }
+  }
+  function onHomePoolPointerUp(e) {
+    const d = S.homeDrag;
+    if (!d || e.pointerId !== d.pointerId) return;
+    finishHomeDrag(false).catch(err => { console.warn('Кнопка: перетаскивание блока не удалось', err); toast('Не удалось переместить блок'); });
+  }
+  function onHomePoolPointerCancel(e) {
+    const d = S.homeDrag;
+    if (!d || e.pointerId !== d.pointerId) return;
+    cancelHomeDrag();
+  }
+  async function finishHomeDrag(cancelled) {
+    const d = S.homeDrag;
+    if (!d) return;
+    if (cancelled || !d.active) { cancelHomeDrag(); return; }
+    const tgt = homeDropTargetAt(d.x, d.y);
+    const id = d.id;
+    cancelHomeDrag();
+    const b = S.blocks.get(id);
+    if (!b) return;
+    if (tgt.boardId) {
+      const board = S.boards.find(x => x.id === tgt.boardId);
+      if (!board) return;
+      if (findMember(board, id)) { toast(`Блок уже есть в доске «${boardName(board)}»`); return; }
+      const prev = snapshot();
+      if (assignToPool(board, id)) {
+        pushUndo(prev);
+        scheduleSave();
+        renderHome();
+        toast(`Блок добавлен в пул доски «${boardName(board)}»`);
+      }
+      return;
+    }
+    if (tgt.trash) await deleteGlobalPoolBlock(id, { confirm: true });
   }
 
-  function focusShelf() {
-    setTimeout(() => {
-      if (!S.shelfOpen) return;
-      const first = els.shelfList.querySelector('.shelf-open') || els.shelfClose;
-      try { first.focus({ preventScroll: true }); } catch (_) {}
-    }, 20);
+  // ---------- Маршруты: #/ — главная, #/b/<id> — доска ----------
+  function parseRoute() {
+    const h = String(location.hash || '');
+    const m = /^#\/b\/([^/?#]+)$/.exec(h);
+    if (m) {
+      try { return { view: 'board', id: decodeURIComponent(m[1]) }; } catch (_) { return { view: 'home', id: null }; }
+    }
+    return { view: 'home', id: null };
   }
-  function openShelf() {
-    if (S.shelfOpen || !S.board) return;
+  function normalizeHomeHash() {
+    if (location.hash === '#/') return;
+    try { history.replaceState(null, '', location.pathname + location.search + '#/'); }
+    catch (_) { try { location.hash = '#/'; } catch (__) {} }
+  }
+  function openHome() {
+    if (parseRoute().view === 'home') { normalizeHomeHash(); applyRoute().catch(() => {}); return; }
+    try { history.pushState(null, '', location.pathname + location.search + '#/'); }
+    catch (_) { location.hash = '#/'; return; }
+    applyRoute().catch(() => {});
+  }
+  async function openBoardRoute(id, opts = {}) {
+    if (!id || !S.boards.some(b => b.id === id)) return false;
+    const h = boardHash(id);
+    if (location.hash !== h) {
+      try { history.pushState(null, '', location.pathname + location.search + h); }
+      catch (_) { location.hash = h; }
+    }
+    return openBoardNow(id, opts);
+  }
+  async function applyRoute() {
+    const r = parseRoute();
+    if (r.view === 'board') {
+      const target = S.boards.find(b => b.id === r.id);
+      if (target) {
+        if (S.view === 'board' && S.board && S.board.id === target.id && !S.pendingFocusTitle) {
+          els.home.hidden = true;
+          document.body.dataset.view = 'board';
+          return true;
+        }
+        return openBoardNow(target.id);
+      }
+    }
+    normalizeHomeHash();
+    await showHomeView();
+    return true;
+  }
+  async function showHomeView() {
+    const fromBoard = S.view === 'board';
     if (S.editing) finishEdit({ cancel: false });
+    cancelLongPress();
+    finishPoolDrag(true);
+    cancelHomeDrag();
+    closeFan(false);
     closeExportMenu(false);
-    S.shelfOpen = true;
-    renderShelf();
-    els.shelf.classList.add('is-open');
-    els.scrim.classList.add('is-on');
-    els.shelf.removeAttribute('inert');
-    els.shelf.setAttribute('aria-hidden', 'false');
-    els.shelfBtn.setAttribute('aria-expanded', 'true');
-    try { els.shelfClose.focus({ preventScroll: true }); } catch (_) {}
+    closeRenameDialog();
+    S.view = 'home';
+    document.body.dataset.view = 'home';
+    els.home.hidden = false;
+    S.poolSel = null;
+    S.selection.clear();
+    syncSelectionUI();
+    renderInspector();
+    if (fromBoard && S.board) {
+      try { await flushSave(); } catch (_) {}
+      if (!S.idbFailed && S.db) {
+        try { await idbPut('meta', { key: 'lastBoardId', value: S.board.id }); } catch (_) {}
+      }
+    }
+    renderHome();
   }
-  function closeShelf(refocus = false) {
-    if (!S.shelfOpen) return;
-    S.shelfOpen = false;
-    els.shelf.classList.remove('is-open');
-    els.scrim.classList.remove('is-on');
-    els.shelf.setAttribute('inert', '');
-    els.shelf.setAttribute('aria-hidden', 'true');
-    els.shelfBtn.setAttribute('aria-expanded', 'false');
-    if (refocus) { try { els.shelfBtn.focus({ preventScroll: true }); } catch (_) {} }
+  async function openBoardNow(id, opts = {}) {
+    if (S.editing) finishEdit({ cancel: false });
+    const target = S.boards.find(b => b.id === id);
+    if (!target) return false;
+    // сначала показываем вид доски: заголовок (board-only) должен быть видим для фокуса
+    const prevView = S.view;
+    S.view = 'board';
+    document.body.dataset.view = 'board';
+    els.home.hidden = true;
+    closeRenameDialog();
+    const ok = await loadBoard(id, opts);
+    if (!ok) {
+      S.view = prevView;
+      document.body.dataset.view = prevView;
+      els.home.hidden = prevView === 'board';
+      return false;
+    }
+    return true;
   }
 
   async function loadBoard(id, opts = {}) {
@@ -2983,7 +3321,8 @@
       try { await idbPut('meta', { key: 'lastBoardId', value: S.board.id }); } catch (_) {}
     }
     setStatus(S.idbFailed ? 'error' : 'saved');
-    if (opts.focusTitle) {
+    if (opts.focusTitle || S.pendingFocusTitle) {
+      S.pendingFocusTitle = false;
       try { els.title.focus({ preventScroll: true }); els.title.select(); } catch (_) {}
     }
     return true;
@@ -2995,8 +3334,9 @@
     const nb = makeBoard('Новая доска');
     S.boards.push(nb);
     S.dirtyBoards.add(nb.id);
-    closeShelf(false);
-    await loadBoard(nb.id, { focusTitle: true });
+    S.pendingFocusTitle = true;
+    try { await flushSave(); } catch (_) {}
+    await openBoardRoute(nb.id);
     return nb;
   }
 
@@ -3018,41 +3358,22 @@
         const nb = makeBoard('Моя доска');
         S.boards.push(nb);
         S.dirtyBoards.add(nb.id);
+        try { await flushSave(); } catch (_) {}
       }
-      const next = S.boards.slice().sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0) || (b.createdAt || 0) - (a.createdAt || 0))[0];
-      await loadBoard(next.id);
+      S.board = S.boards.slice().sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0) || (b.createdAt || 0) - (a.createdAt || 0))[0];
+      rebuildViews(S.board);
     }
-    refreshTagsDOM();
-    if (S.shelfOpen) { renderShelf(); focusShelf(); }
+    if (S.view === 'board') {
+      if (wasCurrent && S.board) {
+        try { history.replaceState(null, '', location.pathname + location.search + boardHash(S.board.id)); } catch (_) {}
+        await openBoardNow(S.board.id);
+      } else {
+        refreshTagsDOM();
+      }
+    } else {
+      renderHome();
+    }
     return true;
-  }
-
-  async function onShelfClick(e) {
-    const del = e.target.closest ? e.target.closest('[data-del-board]') : null;
-    if (del) {
-      e.stopPropagation();
-      const id = del.dataset.delBoard;
-      const b = S.boards.find(x => x.id === id);
-      if (!b) return;
-      const name = (b.name && b.name.trim()) ? b.name.trim() : 'Без названия';
-      const n = (b.members || []).length;
-      const what = n ? `Доска «${name}» и все её предметы (${pluralText(n, ['предмет', 'предмета', 'предметов'])}) будут удалены с этого компьютера.` : `Пустая доска «${name}» будет удалена с этого компьютера.`;
-      const ok = await askConfirm({
-        title: 'Удалить доску?',
-        text: what + ' Отменить это будет нельзя.',
-        okLabel: 'Удалить доску', cancelLabel: 'Оставить',
-      });
-      if (!ok) return;
-      await deleteBoard(id);
-      return;
-    }
-    const op = e.target.closest ? e.target.closest('[data-open-board]') : null;
-    if (op) {
-      const id = op.dataset.openBoard;
-      if (id === S.board.id) { closeShelf(true); return; }
-      closeShelf(true);
-      await loadBoard(id);
-    }
   }
 
   // ---------- Файлы: чтение и скачивание ----------
@@ -3269,9 +3590,8 @@
       S.boards.push(nb);
       S.dirtyBoards.add(nb.id);
       addItemsToBoard(nb, items);
-      closeShelf(false);
       closeExportMenu(false);
-      await loadBoard(nb.id);
+      await openBoardRoute(nb.id);
       for (const it of S.board.items) {
         if (it.type === 'note') fitNoteHeight(it);
         else if (it.type === 'text') { fitTextHeight(it); const el = itemEl(it.id); if (el) setGeom(el, it); }
@@ -3910,15 +4230,25 @@
     // Тема
     els.themeToggle.addEventListener('click', toggleTheme);
 
-    // Полка досок
-    els.shelfBtn.addEventListener('click', openShelf);
-    els.shelfClose.addEventListener('click', () => closeShelf(true));
-    els.scrim.addEventListener('click', () => closeShelf(true));
-    els.newBoard.addEventListener('click', () => {
-      createNewBoard().catch(err => { console.warn('Кнопка: не удалось создать доску', err); toast('Не удалось создать доску'); });
+    // Главный экран: доски, общий пул, переименование, маршруты
+    els.backBtn.addEventListener('click', openHome);
+    els.homeImportBtn.addEventListener('click', () => { els.importInput.value = ''; els.importInput.click(); });
+    els.boardsGrid.addEventListener('click', onBoardsGridClick);
+    els.homePoolList.addEventListener('click', onHomePoolClick);
+    els.homePoolList.addEventListener('keydown', onHomePoolKeyDown);
+    els.homePoolList.addEventListener('pointerdown', onHomePoolPointerDown);
+    window.addEventListener('pointermove', onHomePoolPointerMove);
+    window.addEventListener('pointerup', onHomePoolPointerUp);
+    window.addEventListener('pointercancel', onHomePoolPointerCancel);
+    els.renameForm.addEventListener('submit', e => { e.preventDefault(); submitRename(); });
+    els.renameDialog.addEventListener('click', e => {
+      const closer = e.target && e.target.closest ? e.target.closest('[data-close-rename]') : null;
+      if (closer) { closeRenameDialog(); return; }
+      if (e.target === els.renameDialog) closeRenameDialog();
     });
-    els.shelfList.addEventListener('click', e => {
-      onShelfClick(e).catch(err => { console.warn('Кнопка: ошибка полки', err); toast('Что-то пошло не так'); });
+    els.renameDialog.addEventListener('close', () => { S.renameBoardId = null; });
+    window.addEventListener('hashchange', () => {
+      applyRoute().catch(err => { console.warn('Кнопка: не удалось применить маршрут', err); });
     });
 
     // Скрытые input=file
@@ -4013,6 +4343,7 @@
 
   async function boot() {
     applyThemeUI();
+    document.body.dataset.view = 'home';
     let loaded = null, blockRecs = [], assetRecs = [], last = null, fail = false;
     try {
       S.db = await openDB();
@@ -4127,6 +4458,8 @@
       } catch (_) {}
     }
 
+    try { await applyRoute(); } catch (err) { console.warn('Кнопка: не удалось открыть маршрут', err); }
+
     if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) {
       try { navigator.serviceWorker.register('./sw.js').catch(() => {}); } catch (_) {}
     }
@@ -4151,6 +4484,10 @@
       updateCount();
       updateHistoryUI();
       setStatus('error');
+      S.view = 'home';
+      document.body.dataset.view = 'home';
+      els.home.hidden = false;
+      try { renderHome(); } catch (_) {}
     });
   }
 
