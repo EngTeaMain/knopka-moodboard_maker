@@ -58,7 +58,7 @@
   const LINK_BADGE = { chalk: '#e2502f', graphite: '#a86812', coral: '#96452f' };
   const LINK_PALETTE = []; // заполняется ниже для экспорта
   const BEZELS = { thin: 'Тонкая', thick: 'Широкая', inset: 'Утопленная', none: 'Без оправы' };
-  const BGS = { dots: 'Точки', grid: 'Сетка', marks: 'Метки', plain: 'Пусто' };
+  const BG_MARKS = 'marks';
   const SWATCH_PRESETS = ['#ff5a36', '#f2a93b', '#9fbf5a', '#3fa89a', '#4a9fd8', '#9a63d8', '#e56b8a', '#2b2d30'];
   const SWATCH_NAMES = ['Коралловый', 'Янтарный', 'Шалфейный', 'Бирюзовый', 'Небесный', 'Сиреневый', 'Розовый', 'Графит'];
   const MIN = {
@@ -184,7 +184,7 @@
       : { x: window.innerWidth / 2, y: 58 + Math.max(160, window.innerHeight - 58 - 96) / 2 };
   }
   function applyBg() {
-    els.board.dataset.bg = BGS[S.board && S.board.bg] ? S.board.bg : 'dots';
+    els.board.dataset.bg = BG_MARKS;
     applyCam();
   }
   function applyCam() {
@@ -192,15 +192,8 @@
     els.world.style.transform = `translate(${x}px, ${y}px) scale(${zoom})`;
     els.world.style.setProperty('--inv', String(1 / zoom));
     els.zoomVal.textContent = Math.round(zoom * 100) + '%';
-    const bg = S.board ? S.board.bg : 'dots';
-    if (bg === 'plain' || !bg) {
-      els.board.style.backgroundSize = '';
-      els.board.style.backgroundPosition = '';
-    } else {
-      const tile = bg === 'dots' ? 24 : bg === 'grid' ? 28 : 36;
-      els.board.style.backgroundSize = `${tile * zoom}px ${tile * zoom}px`;
-      els.board.style.backgroundPosition = `${x}px ${y}px`;
-    }
+    els.board.style.backgroundSize = `${36 * zoom}px ${36 * zoom}px`;
+    els.board.style.backgroundPosition = `${x}px ${y}px`;
   }
   function zoomAt(sx, sy, z) {
     z = clamp(z, ZOOM_MIN, ZOOM_MAX);
@@ -499,7 +492,7 @@
 
   // ---------- История ----------
   function snapshot() {
-    return JSON.stringify({ bg: S.board.bg, items: S.board.items });
+    return JSON.stringify({ bg: BG_MARKS, items: S.board.items });
   }
   function pushUndo(prev) {
     if (typeof prev !== 'string' || prev === snapshot()) return false;
@@ -513,7 +506,7 @@
     let d;
     try { d = JSON.parse(str); } catch (_) { return; }
     if (!d || !Array.isArray(d.items)) return;
-    S.board.bg = BGS[d.bg] ? d.bg : 'dots';
+    S.board.bg = BG_MARKS;
     S.board.items = d.items;
     S.selection = new Set([...S.selection].filter(id => d.items.some(i => i.id === id)));
     S.colorEditBefore = null;
@@ -621,7 +614,7 @@
     const data = {
       id: board.id,
       name: board.name || '',
-      bg: BGS[board.bg] ? board.bg : 'dots',
+      bg: BG_MARKS,
       items: clone(board.items || []),
       createdAt: board.createdAt || Date.now(),
       updatedAt: Date.now(),
@@ -1323,9 +1316,7 @@
     }
     const ids = [...S.selection];
     if (!ids.length) {
-      const bg = BGS[S.board.bg] ? S.board.bg : 'dots';
-      const segs = Object.keys(BGS).map(k => segHtml('bg', k, BGS[k], bg === k)).join('');
-      box.innerHTML = `<span class="ins-label">Фон</span><div class="seg" role="group" aria-label="Узор фона">${segs}</div><span class="ins-sep"></span><span class="ins-hint">Двойной щелчок по холсту — заметка</span>`;
+      box.innerHTML = `<span class="ins-hint">Двойной щелчок по холсту — заметка</span>`;
       return;
     }
     const actions = `<span class="ins-sep"></span><div class="ins-group">${ibHtml('dup', 'copy', 'Дублировать · Ctrl+D')}${ibHtml('del', 'trash', 'Удалить · Delete', ' danger')}</div>`;
@@ -1370,17 +1361,6 @@
     const action = btn.dataset.ins, val = btn.dataset.val;
     if (action === 'dup') { duplicateSelection(); return; }
     if (action === 'del') { deleteSelection(); return; }
-    if (action === 'bg') {
-      if (!BGS[val] || S.board.bg === val) return;
-      if (S.editing) finishEdit({ cancel: false });
-      const before = snapshot();
-      S.board.bg = val;
-      applyBg();
-      pushUndo(before);
-      renderInspector();
-      scheduleSave();
-      return;
-    }
     const it = singleSelected();
     if (!it) return;
     if (S.editing) finishEdit({ cancel: false });
@@ -2024,9 +2004,9 @@
   }
 
   // ---------- Доски и полка ----------
-  function makeBoard(name = 'Моя доска', bg = 'dots') {
+  function makeBoard(name = 'Моя доска') {
     const now = Date.now();
-    return { id: uid('b'), name, bg, items: [], createdAt: now, updatedAt: now };
+    return { id: uid('b'), name, bg: BG_MARKS, items: [], createdAt: now, updatedAt: now };
   }
   const dateFmt = new Intl.DateTimeFormat('ru-RU', { day: 'numeric', month: 'short' });
   function formatBoardDate(ts) {
@@ -2266,7 +2246,7 @@
     if (S.editing) finishEdit({ cancel: false });
     S.exporting = true;
     try {
-      const board = { name: S.board.name || '', bg: BGS[S.board.bg] ? S.board.bg : 'dots', items: clone(S.board.items) };
+      const board = { name: S.board.name || '', bg: BG_MARKS, items: clone(S.board.items) };
       const used = new Set();
       for (const it of board.items) if (it.type === 'image' && it.assetId) used.add(it.assetId);
       const assets = {};
@@ -2397,7 +2377,7 @@
         if (it) items.push(it); else skipped++;
       }
       const name = String(rb.name == null ? '' : rb.name).replace(/\s+/g, ' ').trim().slice(0, 60) || 'Импортированная доска';
-      const nb = { id: uid('b'), name, bg: BGS[rb.bg] ? rb.bg : 'dots', items, createdAt: Date.now(), updatedAt: Date.now() };
+      const nb = { id: uid('b'), name, bg: BG_MARKS, items, createdAt: Date.now(), updatedAt: Date.now() };
       try { await flushSave(); } catch (_) {}
       S.boards.push(nb);
       let saveFailed = false;
@@ -2593,7 +2573,7 @@
     const v = n => cs.getPropertyValue(n).trim();
     return {
       dark: els.root.dataset.theme === 'dark',
-      canvas: v('--canvas'), canvasDot: v('--canvas-dot'), canvasLine: v('--canvas-line'),
+      canvas: v('--canvas'),
       ink: v('--ink'), ink2: v('--ink-2'), ink3: v('--ink-3'), paperInk: v('--paper-ink'),
       tInk: v('--t-ink'), tAccent: v('--t-accent'), tBlue: v('--t-blue'), tTeal: v('--t-teal'), tPlum: v('--t-plum'),
       keyFace: v('--key-face'), keyFaceHover: v('--key-face-hover'), keyFace2: v('--key-face-2'),
@@ -2601,33 +2581,11 @@
     };
   }
 
-  function drawCanvasBackground(ctx, tok, x, y, w, h, bg) {
+  function drawCanvasBackground(ctx, tok, x, y, w, h) {
     ctx.save();
     ctx.fillStyle = tok.canvas;
     ctx.fillRect(x, y, w, h);
-    if (bg === 'dots') {
-      const sp = 24;
-      ctx.fillStyle = tok.canvasDot;
-      ctx.beginPath();
-      const gy0 = Math.floor((y - 12) / sp), gy1 = Math.ceil((y + h - 12) / sp);
-      const gx0 = Math.floor((x - 12) / sp), gx1 = Math.ceil((x + w - 12) / sp);
-      for (let gy = gy0; gy <= gy1; gy++) {
-        const cy = 12 + gy * sp;
-        if (cy < y - 1 || cy > y + h + 1) continue;
-        for (let gx = gx0; gx <= gx1; gx++) {
-          const cx = 12 + gx * sp;
-          if (cx < x - 1 || cx > x + w + 1) continue;
-          ctx.moveTo(cx + 1.35, cy);
-          ctx.arc(cx, cy, 1.35, 0, Math.PI * 2);
-        }
-      }
-      ctx.fill();
-    } else if (bg === 'grid') {
-      const sp = 28;
-      ctx.fillStyle = tok.canvasLine;
-      for (let gx = Math.ceil((x - 1) / sp) * sp; gx <= x + w + 1; gx += sp) ctx.fillRect(gx, y, 1, h);
-      for (let gy = Math.ceil((y - 1) / sp) * sp; gy <= y + h + 1; gy += sp) ctx.fillRect(x, gy, w, 1);
-    } else if (bg === 'marks') {
+    {
       const sp = 36;
       ctx.strokeStyle = tok.dark ? 'rgba(236,231,220,.28)' : 'rgba(33,31,27,.3)';
       ctx.lineWidth = 1.2; ctx.lineCap = 'round';
@@ -2916,8 +2874,8 @@
     if (!ctx) throw new Error('Canvas недоступен');
     const tok = readCanvasTokens();
     ctx.setTransform(cw / baseW, 0, 0, ch / baseH, -minX * (cw / baseW), -minY * (ch / baseH));
-    const bg = BGS[board.bg] ? board.bg : 'dots';
-    drawCanvasBackground(ctx, tok, minX, minY, baseW, baseH, bg);
+    const bg = BG_MARKS;
+    drawCanvasBackground(ctx, tok, minX, minY, baseW, baseH);
     if (items.length) {
       const imgs = new Map();
       for (const it of items) {
@@ -3141,7 +3099,7 @@
         S.boards.push({
           id: b.id,
           name: String(b.name == null ? '' : b.name).slice(0, 60),
-          bg: BGS[b.bg] ? b.bg : 'dots',
+          bg: BG_MARKS,
           items: Array.isArray(b.items) ? b.items.filter(validStoredItem) : [],
           createdAt: Number(b.createdAt) || Date.now(),
           updatedAt: Number(b.updatedAt) || Number(b.createdAt) || Date.now(),
