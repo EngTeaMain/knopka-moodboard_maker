@@ -665,13 +665,7 @@ body[data-view="board"] .home-only { display: none !important; }
 .home {
   position: fixed; inset: 0; z-index: 1; overflow-y: auto; overflow-x: hidden;
   padding-top: 58px; background-color: var(--canvas);
-  background-image: var(--marks-tile); background-repeat: repeat; background-position: 0 0;
   scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent;
-}
-.home::before {
-  content: ''; position: fixed; inset: 0; z-index: 0; pointer-events: none;
-  background-image: url('icons/grain.png'); background-size: 112px 112px;
-  opacity: var(--grain-opacity); mix-blend-mode: var(--grain-blend);
 }
 .home-inner {
   position: relative; z-index: 1; max-width: 1180px; margin: 0 auto;
