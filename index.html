@@ -50,6 +50,7 @@
   <symbol id="i-open" viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></symbol>
   <symbol id="i-chev" viewBox="0 0 24 24"><path d="M6.5 9.5L12 15l5.5-5.5"/></symbol>
   <symbol id="i-rotate" viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.4-5.7M20 4v5h-5"/></symbol>
+  <symbol id="i-file" viewBox="0 0 24 24"><path d="M6.5 3.5h7.5l4 4v13h-11.5z"/><path d="M14 3.5v4h4"/></symbol>
 </svg>
 
 <header class="topbar" id="topbar">
@@ -154,6 +155,23 @@
     </div>
   </div>
 </main>
+
+<section id="pool" class="pool is-empty" aria-label="Пул доски">
+  <header class="pool-head">
+    <button class="pool-toggle" id="pool-toggle" type="button" aria-expanded="true" aria-controls="pool-body" title="Свернуть или развернуть пул">
+      <span>Пул доски</span>
+      <span class="pool-count" id="pool-count">0</span>
+      <svg class="ic pool-chev" aria-hidden="true"><use href="#i-chev"/></svg>
+    </button>
+    <span class="pool-hint" id="pool-hint">Перетащите карточку на холст</span>
+  </header>
+  <div class="pool-body" id="pool-body">
+    <div class="pool-empty" id="pool-empty">Пока пусто. Стяните блок с холста сюда, чтобы убрать его с полотна, — он останется в доске.</div>
+    <div class="pool-list" id="pool-list" role="list" aria-label="Блоки в пуле доски"></div>
+  </div>
+</section>
+
+<div class="fan" id="fan" role="menu" aria-label="Добавить в доску" hidden></div>
 
 <nav class="rail" id="rail" aria-label="Инструменты">
   <button class="rail-key tip tip-r is-on" type="button" data-tool="select" data-tip="Выделять · V" aria-label="Выделять (V)" aria-pressed="true">

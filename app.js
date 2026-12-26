@@ -64,6 +64,8 @@
   const MIN = {
     image: [80, 60], note: [150, 100], text: [90, 22], link: [230, 88], swatch: [86, 108], file: [190, 78],
   };
+  const POOL_DIMS = { note: [252, 180], text: [280, 34], link: [300, 104], swatch: [136, 166], image: [240, 180], file: [252, 90] };
+  const TYPE_NAMES = { note: 'Заметка', text: 'Текст', link: 'Ссылка', swatch: 'Образец', image: 'Картинка', file: 'Файл' };
   const EDITABLE = new Set(['note', 'text', 'link', 'swatch']);
   const IMAGE_MIME = /^image\/(png|jpe?g|webp|avif|bmp|ico|x-icon)$/i;
   const MAX_IMAGE_SIDE = 2560;
@@ -82,6 +84,8 @@
     exportBtn: $('#export-btn'), exportMenu: $('#export-menu'), themeToggle: $('#theme-toggle'),
     rail: $('#rail'), inspector: $('#inspector'),
     status: $('#status'), statusText: $('#status-text'), countText: $('#count-text'),
+    pool: $('#pool'), poolToggle: $('#pool-toggle'), poolBody: $('#pool-body'), poolEmpty: $('#pool-empty'),
+    poolList: $('#pool-list'), poolCount: $('#pool-count'), poolHint: $('#pool-hint'), fan: $('#fan'),
     zoomOut: $('#zoom-out'), zoomIn: $('#zoom-in'), zoomVal: $('#zoom-val'), zoomFit: $('#zoom-fit'),
     scrim: $('#scrim'), shelf: $('#shelf'), shelfClose: $('#shelf-close'), newBoard: $('#new-board'), shelfList: $('#shelf-list'),
     toast: $('#toast'), fileInput: $('#file-input'), importInput: $('#import-input'),
@@ -126,6 +130,12 @@
     cascade: 0,
     exporting: false,
     lastPointerType: 'mouse',
+    poolOpen: true,
+    poolSel: null,
+    poolDrag: null,
+    longPress: null,
+    fan: null,
+    suppressPoolClick: false,
   };
 
   // ---------- IndexedDB ----------
@@ -500,7 +510,7 @@
       applyCam();
       return;
     }
-    const padL = mobile ? 18 : 96, padR = mobile ? 18 : 110, padT = mobile ? 72 : 96, padB = mobile ? 186 : 124;
+    const padL = mobile ? 18 : 96, padR = mobile ? 18 : 110, padT = mobile ? 72 : 96, padB = mobile ? 250 : 190;
     const availW = Math.max(60, window.innerWidth - padL - padR);
     const availH = Math.max(60, window.innerHeight - padT - padB);
     const z = clamp(Math.min(availW / bb.w, availH / bb.h, 1.35), ZOOM_MIN, ZOOM_MAX);
@@ -515,6 +525,7 @@
     el.style.width = it.w + 'px';
     el.style.height = it.h + 'px';
     el.style.transform = `rotate(${it.rot || 0}deg)`;
+    positionItemTags(el, it);
   }
   const itemEl = id => els.world.querySelector('.item[data-id="' + String(id).replace(/"/g, '\\"') + '"]');
   const itemsWithId = id => S.board.items.filter(i => i.id === id);
@@ -672,7 +683,484 @@
       card.append(extEl, info);
       el.appendChild(card);
     }
+    const tagBoards = boardsOfBlock(it.id);
+    if (tagBoards.length) {
+      el.insertAdjacentHTML('beforeend', `<span class="item-tags">${tagBoards.map(tagHtml).join('')}</span>`);
+      positionItemTags(el, it);
+    }
     return el;
+  }
+
+  // ---------- Теги, пул и веер досок ----------
+  function boardName(board) {
+    const s = board && board.name != null ? String(board.name).trim() : '';
+    return s || 'Без названия';
+  }
+  function boardHue(id) {
+    const s = String(id || '');
+    let h = 2166136261;
+    for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); }
+    return (h >>> 0) % 360;
+  }
+  function tagHtml(board) {
+    const name = boardName(board);
+    return `<button class="tag" type="button" data-tag-board="${escHtml(board.id)}" style="--tag-h:${boardHue(board.id)}" title="Открыть доску «${escHtml(name)}»"># ${escHtml(name)}</button>`;
+  }
+  function tagsListHtml(blockId) {
+    return boardsOfBlock(blockId).map(tagHtml).join('');
+  }
+  function positionItemTags(el, it) {
+    const tags = el && el.querySelector ? el.querySelector('.item-tags') : null;
+    if (!tags) return;
+    const ab = itemAABB(it);
+    const cx = it.x + it.w / 2, cy = it.y + it.h / 2;
+    const tx = (ab.minX + ab.maxX) / 2 - cx;
+    const ty = ab.maxY + 5 - cy;
+    const r = (it.rot || 0) * Math.PI / 180, c = Math.cos(r), s = Math.sin(r);
+    const lx = tx * c + ty * s;
+    const ly = -tx * s + ty * c;
+    tags.style.left = (it.w / 2 + lx).toFixed(2) + 'px';
+    tags.style.top = (it.h / 2 + ly).toFixed(2) + 'px';
+    tags.style.transform = `rotate(${-(it.rot || 0)}deg) translate(-50%, 0)`;
+  }
+  function refreshTagsDOM() {
+    if (S.board) {
+      for (const it of S.board.items) {
+        const el = itemEl(it.id);
+        if (!el) continue;
+        const ids = boardsOfBlock(it.id);
+        let box = el.querySelector('.item-tags');
+        if (!ids.length) { if (box) box.remove(); continue; }
+        if (!box) {
+          box = document.createElement('span');
+          box.className = 'item-tags';
+          el.appendChild(box);
+        }
+        box.innerHTML = ids.map(tagHtml).join('');
+        positionItemTags(el, it);
+      }
+    }
+    renderPool();
+  }
+  function openBoardFromTag(id) {
+    if (!id || !S.board || id === S.board.id) return;
+    if (!S.boards.some(b => b.id === id)) return;
+    loadBoard(id).catch(err => { console.warn('Кнопка: не удалось открыть доску по тегу', err); toast('Не удалось открыть доску'); });
+  }
+  function onBoardTagClick(e) {
+    const tag = e.target && e.target.closest ? e.target.closest('.tag') : null;
+    if (!tag || !els.board.contains(tag)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const id = tag.dataset.tagBoard;
+    if (id) openBoardFromTag(id);
+  }
+
+  function poolSummary(b) {
+    if (!b) return '';
+    const flat = s => String(s == null ? '' : s).replace(/\s+/g, ' ').trim();
+    if (b.type === 'note') return flat(b.text) || 'Пустая заметка';
+    if (b.type === 'text') return flat(b.text) || 'Текст';
+    if (b.type === 'link') return flat(b.title) || hostOf(b.url) || 'Ссылка';
+    if (b.type === 'swatch') return flat(b.label) || String(b.color || '').toUpperCase() || 'Цвет';
+    if (b.type === 'image') {
+      const a = b.assetId ? S.assets.get(b.assetId) : null;
+      return flat(a && a.name) || 'Картинка';
+    }
+    if (b.type === 'file') return flat(b.name) || 'Файл';
+    return TYPE_NAMES[b.type] || 'Блок';
+  }
+  function poolThumbInner(b) {
+    if (b.type === 'image') {
+      const a = b.assetId ? S.assets.get(b.assetId) : null;
+      if (a && a.url) return `<img class="pool-thumb-img" src="${escHtml(a.url)}" alt="" draggable="false">`;
+    } else if (b.type === 'swatch') {
+      return `<span class="pool-thumb-swatch" style="background:${normHex(b.color)}"></span>`;
+    }
+    return icon(b.type || 'file');
+  }
+  function poolThumbHtml(b) {
+    return `<span class="pool-thumb">${poolThumbInner(b)}</span>`;
+  }
+  function poolCardHtml(b) {
+    const name = poolSummary(b);
+    const sel = S.poolSel === b.id;
+    const tags = tagsListHtml(b.id);
+    return `<div class="pool-card${sel ? ' is-selected' : ''}" role="listitem" tabindex="0" data-pool-id="${escHtml(b.id)}" title="${escHtml(name)}">
+      ${poolThumbHtml(b)}
+      <span class="pool-info">
+        <span class="pool-type">${escHtml(TYPE_NAMES[b.type] || 'Блок')}</span>
+        <span class="pool-text">${escHtml(name)}</span>
+        ${tags ? `<span class="pool-tags">${tags}</span>` : ''}
+      </span>
+      <button class="ib danger pool-del" type="button" data-pool-del="${escHtml(b.id)}" aria-label="Убрать из доски" title="Убрать из доски">${icon('trash')}</button>
+    </div>`;
+  }
+  function poolDefaultHint() {
+    const n = S.board ? boardPoolBlocks(S.board).length : 0;
+    return n ? 'Перетащите карточку на холст' : 'Стяните блок с холста сюда';
+  }
+  function resetPoolHint() {
+    if (els.poolHint) els.poolHint.textContent = poolDefaultHint();
+  }
+  function renderPool() {
+    if (!els.pool) return;
+    const board = S.board;
+    const list = board ? boardPoolBlocks(board) : [];
+    if (S.poolSel && !list.some(b => b.id === S.poolSel)) S.poolSel = null;
+    els.pool.classList.toggle('is-empty', list.length === 0);
+    els.pool.classList.toggle('is-collapsed', !S.poolOpen);
+    els.poolToggle.setAttribute('aria-expanded', S.poolOpen ? 'true' : 'false');
+    els.poolEmpty.hidden = list.length > 0;
+    els.poolCount.textContent = String(list.length);
+    els.poolList.innerHTML = list.map(poolCardHtml).join('');
+    if (!S.poolDrag) resetPoolHint();
+  }
+  function selectPoolCard(id) {
+    if (!id) return;
+    if (S.poolSel !== id) {
+      S.poolSel = id;
+      for (const el of $$('.pool-card', els.poolList)) el.classList.toggle('is-selected', el.dataset.poolId === id);
+    }
+    if (S.selection.size) {
+      S.selection.clear();
+      syncSelectionUI();
+      renderInspector();
+    }
+  }
+  function clearPoolSel() {
+    if (!S.poolSel) return;
+    S.poolSel = null;
+    for (const el of $$('.pool-card', els.poolList)) el.classList.remove('is-selected');
+  }
+  async function deletePoolBlock(id, opts = {}) {
+    if (!S.board || !S.blocks.has(id)) return false;
+    const b = S.blocks.get(id);
+    const others = boardsOfBlock(id).filter(x => x.id !== S.board.id);
+    if (opts.confirm) {
+      const ok = await askConfirm(others.length ? {
+        title: 'Убрать из доски?',
+        text: `Блок «${poolSummary(b)}» уберётся из «${boardName(S.board)}», но останется в других досках (${others.map(x => '«' + boardName(x) + '»').join(', ')}).`,
+        okLabel: 'Убрать из доски', cancelLabel: 'Оставить',
+      } : {
+        title: 'Удалить блок?',
+        text: `Блок «${poolSummary(b)}» будет удалён с этого компьютера. Отменить это будет нельзя.`,
+        okLabel: 'Удалить', cancelLabel: 'Оставить',
+      });
+      if (!ok) return false;
+    }
+    const prev = snapshot();
+    removeFromBoard(S.board, id);
+    S.selection.delete(id);
+    if (S.poolSel === id) S.poolSel = null;
+    pushUndo(prev);
+    renderItems();
+    renderInspector();
+    scheduleSave();
+    return true;
+  }
+  function onPoolClick(e) {
+    const t = e.target;
+    const tag = t && t.closest ? t.closest('.tag') : null;
+    if (tag && els.poolList.contains(tag)) {
+      e.stopPropagation();
+      const id = tag.dataset.tagBoard;
+      if (id) openBoardFromTag(id);
+      return;
+    }
+    const del = t && t.closest ? t.closest('[data-pool-del]') : null;
+    if (del) {
+      e.stopPropagation();
+      deletePoolBlock(del.dataset.poolDel, { confirm: true }).catch(err => {
+        console.warn('Кнопка: не удалось убрать блок из пула', err);
+        toast('Не удалось удалить блок');
+      });
+      return;
+    }
+    if (S.suppressPoolClick) { S.suppressPoolClick = false; return; }
+    const card = t && t.closest ? t.closest('[data-pool-id]') : null;
+    if (card && els.poolList.contains(card)) selectPoolCard(card.dataset.poolId);
+  }
+  function onPoolKeyDown(e) {
+    const t = e.target;
+    const card = t && t.closest ? t.closest('[data-pool-id]') : null;
+    if (!card || !els.poolList.contains(card)) return;
+    if (t.closest('button')) return;
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      e.stopPropagation();
+      selectPoolCard(card.dataset.poolId);
+    }
+  }
+  function poolHit(x, y, margin = 14) {
+    if (!els.pool) return false;
+    const r = els.pool.getBoundingClientRect();
+    if (!r.width || !r.height) return false;
+    return x >= r.left - margin && x <= r.right + margin && y >= r.top - margin && y <= r.bottom + margin;
+  }
+  function overBoardCanvas(x, y) {
+    if (!S.board) return false;
+    if (x < 0 || y < 0 || x > window.innerWidth || y > window.innerHeight) return false;
+    const hit = document.elementFromPoint(x, y);
+    return !!(hit && hit.closest && hit.closest('#board'));
+  }
+  function onPoolPointerDown(e) {
+    if (S.gesture || S.poolDrag) return;
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    const t = e.target;
+    if (t && t.closest && (t.closest('.tag') || t.closest('[data-pool-del]'))) return;
+    const card = t && t.closest ? t.closest('[data-pool-id]') : null;
+    if (!card || !els.poolList.contains(card)) return;
+    S.suppressPoolClick = false;
+    S.poolDrag = {
+      pointerId: e.pointerId, id: card.dataset.poolId, card,
+      startX: e.clientX, startY: e.clientY, x: e.clientX, y: e.clientY,
+      active: false, ghost: null,
+    };
+    try { card.setPointerCapture(e.pointerId); } catch (_) {}
+  }
+  function onPoolPointerMove(e) {
+    const d = S.poolDrag;
+    if (!d || e.pointerId !== d.pointerId) return;
+    d.x = e.clientX; d.y = e.clientY;
+    if (!d.active) {
+      if (Math.hypot(e.clientX - d.startX, e.clientY - d.startY) < 6) return;
+      const b = S.blocks.get(d.id);
+      if (!b) { finishPoolDrag(true); return; }
+      d.active = true;
+      clearPoolSel();
+      closeFan(false);
+      d.card.classList.add('is-drag-origin');
+      document.body.classList.add('is-dragging');
+      const g = document.createElement('div');
+      g.className = 'pool-ghost';
+      g.innerHTML = `<span class="pool-ghost-ic">${poolThumbInner(b)}</span><span>${escHtml(TYPE_NAMES[b.type] || 'Блок')}</span>`;
+      document.body.appendChild(g);
+      d.ghost = g;
+    }
+    e.preventDefault();
+    d.ghost.style.left = e.clientX + 'px';
+    d.ghost.style.top = e.clientY + 'px';
+    const over = overBoardCanvas(e.clientX, e.clientY);
+    els.board.classList.toggle('is-pool-drop', over);
+    if (els.poolHint) els.poolHint.textContent = over ? 'Отпустите на холсте' : 'Перетащите карточку на холст';
+  }
+  function onPoolPointerUp(e) {
+    const d = S.poolDrag;
+    if (!d || e.pointerId !== d.pointerId) return;
+    finishPoolDrag(false);
+  }
+  function onPoolPointerCancel(e) {
+    const d = S.poolDrag;
+    if (!d || e.pointerId !== d.pointerId) return;
+    finishPoolDrag(true);
+  }
+  function finishPoolDrag(cancelled) {
+    const d = S.poolDrag;
+    if (!d) return;
+    S.poolDrag = null;
+    try { d.card.releasePointerCapture(d.pointerId); } catch (_) {}
+    d.card.classList.remove('is-drag-origin');
+    els.board.classList.remove('is-pool-drop');
+    document.body.classList.remove('is-dragging');
+    if (d.ghost) d.ghost.remove();
+    if (!d.active) { resetPoolHint(); return; }
+    S.suppressPoolClick = true;
+    setTimeout(() => { S.suppressPoolClick = false; }, 0);
+    const b = S.blocks.get(d.id);
+    const over = !cancelled && !!b && overBoardCanvas(d.x, d.y);
+    els.pool.classList.remove('is-drop-ready');
+    if (!over) { resetPoolHint(); return; }
+    const prev = snapshot();
+    const dims = POOL_DIMS[b.type] || [240, 160];
+    const p = screenToWorld(d.x, d.y);
+    placeBlockOnBoard(S.board, b.id, { x: p.x - dims[0] / 2, y: p.y - dims[1] / 2, w: dims[0], h: dims[1], rot: 0 });
+    S.selection = new Set([b.id]);
+    S.poolSel = null;
+    S.lastClick = null;
+    renderItems();
+    const it = itemsWithId(b.id)[0];
+    if (it) {
+      if (it.type === 'note') fitNoteHeight(it);
+      else if (it.type === 'text') { fitTextHeight(it); const el = itemEl(it.id); if (el) setGeom(el, it); }
+    }
+    pushUndo(prev);
+    markNew([b.id]);
+    renderInspector();
+    scheduleSave();
+  }
+
+  function selectionScreenAnchor() {
+    const items = S.board ? S.board.items.filter(it => S.selection.has(it.id)) : [];
+    const bb = bboxOfItems(items);
+    if (!bb) return viewAnchor();
+    return {
+      x: clamp(S.cam.x + bb.cx * S.cam.zoom, 20, Math.max(20, window.innerWidth - 20)),
+      y: clamp(S.cam.y + bb.minY * S.cam.zoom, 64, Math.max(64, window.innerHeight - 20)),
+    };
+  }
+  function openFan(blockIds, x, y) {
+    if (!S.board || !els.fan) return;
+    const ids = Array.from(new Set(blockIds || [])).filter(id => S.blocks.has(id));
+    if (!ids.length) return;
+    if (S.editing) finishEdit({ cancel: false });
+    closeExportMenu(false);
+    S.fan = { ids, x, y };
+    els.fan.hidden = false;
+    renderFan();
+    const first = els.fan.querySelector('.fan-btn:not([aria-disabled="true"])') || els.fan.querySelector('.fan-btn');
+    if (first) { try { first.focus({ preventScroll: true }); } catch (_) {} }
+  }
+  function closeFan(refocus = false) {
+    if (!S.fan) return;
+    S.fan = null;
+    const active = document.activeElement;
+    const hadFocus = !!(els.fan && active && els.fan.contains(active));
+    if (els.fan) {
+      els.fan.hidden = true;
+      els.fan.innerHTML = '';
+    }
+    if (refocus && hadFocus) { try { active.blur(); } catch (_) {} }
+  }
+  function renderFan() {
+    const f = S.fan;
+    if (!f || !els.fan) return;
+    const parts = [];
+    S.boards.forEach((b, i) => {
+      const cur = !!(S.board && b.id === S.board.id);
+      const present = f.ids.filter(id => !!findMember(b, id)).length;
+      const all = present === f.ids.length;
+      const dis = cur || all;
+      let mark = '';
+      if (cur) mark = '<span class="fan-mark">текущая</span>';
+      else if (all) mark = '<span class="fan-mark">уже есть</span>';
+      else if (present > 0) mark = '<span class="fan-mark">частично</span>';
+      const title = cur ? 'Текущая доска' : all ? 'Блок уже в этой доске' : (present > 0 ? 'Добавить недостающие блоки в пул доски' : 'Добавить в пул доски') + ' «' + boardName(b) + '»';
+      parts.push(`<button class="fan-btn${cur ? ' is-current' : ''}${present > 0 ? ' is-has' : ''}" type="button" role="menuitem" data-fan-board="${escHtml(b.id)}" style="--tag-h:${boardHue(b.id)};--i:${i}" aria-disabled="${dis ? 'true' : 'false'}" title="${escHtml(title)}"><span class="fan-dot"></span><span class="fan-name">${escHtml(boardName(b))}</span>${mark}</button>`);
+    });
+    els.fan.innerHTML = parts.join('');
+    layoutFan();
+  }
+  function layoutFan() {
+    const f = S.fan;
+    if (!f || !els.fan) return;
+    const btns = $$('.fan-btn', els.fan);
+    if (!btns.length) return;
+    const vw = window.innerWidth, vh = window.innerHeight;
+    const gap = 8, rowGap = 8, margin = 8;
+    const bh = Math.max(34, btns[0].offsetHeight || 34);
+    const maxW = Math.max(120, Math.min(vw - margin * 2, 820));
+    const rows = [];
+    let row = [], rowW = 0;
+    for (const b of btns) {
+      const bw = b.offsetWidth || 96;
+      if (row.length && rowW + gap + bw > maxW) { rows.push({ items: row, w: rowW }); row = []; rowW = 0; }
+      rowW += (row.length ? gap : 0) + bw;
+      row.push(b);
+    }
+    if (row.length) rows.push({ items: row, w: rowW });
+    const widest = Math.max(...rows.map(r => r.w), 40);
+    const totalH = rows.length * bh + (rows.length - 1) * rowGap;
+    const cx = clamp(f.x, margin + widest / 2, Math.max(margin + widest / 2, vw - margin - widest / 2));
+    let top = f.y - 26 - totalH;
+    if (top < 58) top = f.y + 26;
+    top = clamp(top, 58, Math.max(58, vh - margin - totalH));
+    rows.forEach((r, ri) => {
+      let x = cx - r.w / 2;
+      const cy = top + ri * (bh + rowGap) + bh / 2;
+      r.items.forEach((b, ci) => {
+        const bw = b.offsetWidth || 96;
+        const t = r.items.length > 1 ? (ci / (r.items.length - 1)) * 2 - 1 : 0;
+        const arc = (t * t) * 14 - 5;
+        b.style.left = (x + bw / 2).toFixed(1) + 'px';
+        b.style.top = (cy + arc).toFixed(1) + 'px';
+        x += bw + gap;
+      });
+    });
+  }
+  function onFanClick(e) {
+    if (!S.fan) return;
+    const t = e.target;
+    const btn = t && t.closest ? t.closest('[data-fan-board]') : null;
+    if (!btn || !els.fan.contains(btn)) { closeFan(true); return; }
+    e.preventDefault();
+    e.stopPropagation();
+    if (btn.getAttribute('aria-disabled') === 'true') return;
+    const board = S.boards.find(b => b.id === btn.dataset.fanBoard);
+    if (!board) return;
+    const ids = S.fan.ids.slice();
+    const missing = ids.filter(id => !findMember(board, id));
+    if (!missing.length) return;
+    const prev = snapshot();
+    let added = 0;
+    for (const id of missing) if (assignToPool(board, id)) added++;
+    closeFan(true);
+    if (!added) return;
+    pushUndo(prev);
+    refreshTagsDOM();
+    scheduleSave();
+    const name = boardName(board);
+    toast(added > 1
+      ? `Добавлено в «${name}»: ${pluralText(added, ['блок', 'блока', 'блоков'])}`
+      : `Блок добавлен в пул доски «${name}»`);
+  }
+  function onBoardContextMenu(e) {
+    if (!S.board) return;
+    const t = e.target;
+    const root = t && t.closest ? t.closest('.item') : null;
+    if (root && els.world.contains(root)) {
+      e.preventDefault();
+      cancelLongPress();
+      finishPoolDrag(true);
+      if (S.editing) finishEdit({ cancel: false });
+      const id = root.dataset.id;
+      if (!S.blocks.has(id)) return;
+      if (!S.selection.has(id)) {
+        S.selection = new Set([id]);
+        syncSelectionUI();
+        renderInspector();
+      }
+      const ids = S.selection.has(id) ? Array.from(S.selection) : [id];
+      openFan(ids, clamp(e.clientX, 16, Math.max(16, window.innerWidth - 16)), clamp(e.clientY, 16, Math.max(16, window.innerHeight - 16)));
+      return;
+    }
+    if (S.fan) { e.preventDefault(); closeFan(true); }
+  }
+  function onPoolContextMenu(e) {
+    const card = e.target && e.target.closest ? e.target.closest('[data-pool-id]') : null;
+    if (!card || !els.poolList.contains(card)) return;
+    e.preventDefault();
+    finishPoolDrag(true);
+    if (S.editing) finishEdit({ cancel: false });
+    const id = card.dataset.poolId;
+    if (!S.blocks.has(id)) return;
+    selectPoolCard(id);
+    openFan([id], clamp(e.clientX, 16, Math.max(16, window.innerWidth - 16)), clamp(e.clientY, 16, Math.max(16, window.innerHeight - 16)));
+  }
+  function startLongPress(g) {
+    cancelLongPress();
+    if (S.lastPointerType !== 'touch' && S.lastPointerType !== 'pen') return;
+    const id = g.clickId, x0 = g.startX, y0 = g.startY;
+    S.longPress = {
+      pointerId: g.pointerId,
+      timer: setTimeout(() => {
+        if (!S.longPress || S.gesture !== g) return;
+        S.longPress = null;
+        if (S.fan) return;
+        finishGesture(true);
+        if (!S.blocks.has(id)) return;
+        const ids = S.selection.has(id) ? Array.from(S.selection) : [id];
+        openFan(ids, clamp(x0, 16, Math.max(16, window.innerWidth - 16)), clamp(y0, 16, Math.max(16, window.innerHeight - 16)));
+      }, 520),
+    };
+  }
+  function cancelLongPress() {
+    if (!S.longPress) return;
+    clearTimeout(S.longPress.timer);
+    S.longPress = null;
+  }
+  function fanIbHtml() {
+    return `<button class="ib ib-wide" type="button" data-ins="fan" aria-label="Добавить в доску" title="Добавить блок в пул выбранной доски"><svg class="ic" aria-hidden="true"><use href="#i-shelf"/></svg><span>В доску</span></button>`;
   }
 
   function syncSelectionUI() {
@@ -696,6 +1184,7 @@
     syncSelectionUI();
     els.empty.hidden = S.board.items.length > 0;
     updateCount();
+    renderPool();
   }
 
   function refreshItem(it) {
@@ -782,6 +1271,10 @@
     S.board = S.boards.find(b => b.id === curId) || S.boards[0] || makeBoard('Моя доска');
     if (!S.boards.length) S.boards.push(S.board);
     rebuildViews(S.board);
+    cancelLongPress();
+    finishPoolDrag(true);
+    closeFan(false);
+    S.poolSel = null;
     S.selection = new Set([...S.selection].filter(id => S.board.items.some(i => i.id === id)));
     S.colorEditBefore = null;
     // снимок мог изменить состав блоков и досок (включая удаления) — сохраняем всё состояние
@@ -880,6 +1373,7 @@
   function scheduleSave() {
     S.saveSeq++;
     if (S.idbFailed) { setStatus('error'); return; }
+    if (!S.dirtyAll && !S.dirtyBlocks.size && !S.dirtyBoards.size && !S.deletedBlocks.size && !S.deletedBoards.size) return;
     setStatus('saving');
     clearTimeout(S.saveTimer);
     S.saveTimer = setTimeout(() => { flushSave().catch(() => {}); }, 280);
@@ -1152,7 +1646,7 @@
     }
     S.gesture = {
       kind: 'move', pointerId: e.pointerId, startX: e.clientX, startY: e.clientY, lastX: e.clientX, lastY: e.clientY,
-      zoom: S.cam.zoom, items, before: snapshot(), moved: false, clickId: it.id,
+      zoom: S.cam.zoom, items, before: snapshot(), moved: false, clickId: it.id, overPool: false,
     };
     capturePointer(e.pointerId);
   }
@@ -1192,8 +1686,10 @@
     if (S.gesture) return;
     if (e.pointerType) S.lastPointerType = e.pointerType;
     const rawTarget = e.target;
+    if (rawTarget && rawTarget.closest && rawTarget.closest('.tag')) return; // клик по тегу откроет доску
     if (S.editing && rawTarget && rawTarget.closest && rawTarget.closest('.item.is-editing')) return; // курсор внутри текста
     if (S.editing) finishEdit({ cancel: false });
+    clearPoolSel();
 
     const target = rawTarget && rawTarget.closest ? rawTarget : (rawTarget && rawTarget.parentElement);
     const handleEl = target && target.closest ? target.closest('.handle') : null;
@@ -1229,6 +1725,7 @@
         renderInspector();
       }
       beginMove(e, it);
+      startLongPress(S.gesture);
       return;
     }
     // Пустое место: рамка выделения (мышь/перо) или панорама (касание — обработано выше)
@@ -1254,6 +1751,7 @@
     g.lastY = e.clientY;
 
     if (g.kind === 'move') {
+      if (S.longPress && Math.hypot(e.clientX - g.startX, e.clientY - g.startY) > 10) cancelLongPress();
       const z = g.zoom;
       let dx = (e.clientX - g.startX) / z, dy = (e.clientY - g.startY) / z;
       if (e.shiftKey) {
@@ -1267,6 +1765,14 @@
         setGeom(ci.el, it);
       }
       if (dx !== 0 || dy !== 0) g.moved = true;
+      if (g.moved) {
+        const over = poolHit(e.clientX, e.clientY);
+        if (over !== !!g.overPool) {
+          g.overPool = over;
+          els.pool.classList.toggle('is-drop-ready', over);
+          if (els.poolHint) els.poolHint.textContent = over ? 'Отпустите — блок уйдёт в пул' : poolDefaultHint();
+        }
+      }
       return;
     }
 
@@ -1337,6 +1843,7 @@
       if (e.shiftKey) deg = Math.round(deg / 15) * 15;
       it.rot = round1(normRot(deg));
       g.el.style.transform = `rotate(${it.rot}deg)`;
+      positionItemTags(g.el, it);
       g.moved = true;
     }
   }
@@ -1384,6 +1891,7 @@
     const g = S.gesture;
     if (!g) return;
     S.gesture = null;
+    cancelLongPress();
     try { els.board.releasePointerCapture(g.pointerId); } catch (_) {}
     els.board.classList.remove('is-panning');
 
@@ -1391,9 +1899,29 @@
 
     if (g.kind === 'move') {
       for (const ci of g.items) ci.el.classList.remove('is-lifted');
+      const intoPool = !cancelled && !!g.overPool;
+      if (g.overPool) {
+        els.pool.classList.remove('is-drop-ready');
+        resetPoolHint();
+      }
       if (g.moved) {
-        pushUndo(g.before);
-        scheduleSave();
+        if (intoPool) {
+          const ids = g.items.map(ci => ci.id);
+          const moved = [];
+          for (const id of ids) if (unplaceBlock(S.board, id)) moved.push(id);
+          S.lastClick = null;
+          if (moved.length) {
+            S.selection.clear();
+            pushUndo(g.before);
+            renderItems();
+            renderInspector();
+            scheduleSave();
+            toast(moved.length > 1 ? pluralText(moved.length, ['блок', 'блока', 'блоков']) + ' — в пуле доски' : 'Блок — в пуле доски');
+          }
+        } else {
+          pushUndo(g.before);
+          scheduleSave();
+        }
       } else {
         handleClickOrDouble(g.clickId, g.lastX, g.lastY, cancelled);
       }
@@ -1617,7 +2145,7 @@
       box.innerHTML = `<span class="ins-hint">Двойной щелчок по холсту — заметка</span>`;
       return;
     }
-    const actions = `<span class="ins-sep"></span><div class="ins-group">${ibHtml('dup', 'copy', 'Дублировать · Ctrl+D')}${ibHtml('del', 'trash', 'Удалить · Delete', ' danger')}</div>`;
+    const actions = `<span class="ins-sep"></span><div class="ins-group">${fanIbHtml()}${ibHtml('dup', 'copy', 'Дублировать · Ctrl+D')}${ibHtml('del', 'trash', 'Удалить · Delete', ' danger')}</div>`;
     if (ids.length > 1) {
       box.innerHTML = `<span class="ins-count">Выбрано: ${ids.length}</span>${actions}`;
       return;
@@ -1659,6 +2187,13 @@
     const action = btn.dataset.ins, val = btn.dataset.val;
     if (action === 'dup') { duplicateSelection(); return; }
     if (action === 'del') { deleteSelection(); return; }
+    if (action === 'fan') {
+      if (!S.selection.size) return;
+      if (S.editing) finishEdit({ cancel: false });
+      const a = selectionScreenAnchor();
+      openFan(Array.from(S.selection), a.x, a.y);
+      return;
+    }
     const it = singleSelected();
     if (!it) return;
     if (S.editing) finishEdit({ cancel: false });
@@ -1760,7 +2295,6 @@
   }
   function toggleTheme() {
     setTheme(els.root.dataset.theme === 'dark' ? 'light' : 'dark');
-    scheduleSave(); // цвет темы тоже сохранится в мете при следующей записи
   }
 
   function openExportMenu() {
@@ -1802,12 +2336,13 @@
   // ---------- Название доски ----------
   function onTitleInput() {
     S.board.name = els.title.value.slice(0, 60);
+    touchBoard(S.board);
     scheduleSave();
   }
   function onTitleBlur() {
     const v = els.title.value.replace(/\s+/g, ' ').trim().slice(0, 60);
     if (els.title.value !== v) els.title.value = v;
-    if (S.board.name !== v) { S.board.name = v; scheduleSave(); }
+    if (S.board.name !== v) { S.board.name = v; touchBoard(S.board); scheduleSave(); }
   }
 
   // ---------- Клавиатура ----------
@@ -1827,6 +2362,10 @@
       return;
     }
     if (document.querySelector('dialog[open]')) return;
+    if (S.fan) {
+      if (e.key === 'Escape') { e.preventDefault(); closeFan(true); }
+      return;
+    }
     if (S.menuOpen) {
       if (e.key === 'Escape') { e.preventDefault(); closeExportMenu(true); }
       return;
@@ -1858,12 +2397,17 @@
     if (e.altKey) return;
     const key = e.key;
     if (key === 'Escape') {
+      if (S.poolSel) { e.preventDefault(); clearPoolSel(); return; }
       if (S.selection.size) { e.preventDefault(); clearSelection(); }
       return;
     }
     if (key === 'Delete' || key === 'Backspace') {
       e.preventDefault();
       if (S.selection.size) { endNudgeBurst(); deleteSelection(); }
+      else if (S.poolSel) {
+        const id = S.poolSel;
+        deletePoolBlock(id, { confirm: false }).catch(() => toast('Не удалось удалить блок'));
+      }
       return;
     }
     if (key === 'ArrowLeft' || key === 'ArrowRight' || key === 'ArrowUp' || key === 'ArrowDown') {
@@ -1904,7 +2448,10 @@
   function resetTransientInput() {
     S.space = false;
     els.board.classList.remove('is-space', 'is-panning');
+    cancelLongPress();
     if (S.gesture) finishGesture(true);
+    finishPoolDrag(true);
+    closeFan(false);
   }
 
   // ---------- Импорт: файлы, картинки, буфер, перетаскивание ----------
@@ -2401,6 +2948,11 @@
   async function loadBoard(id, opts = {}) {
     const target = S.boards.find(b => b.id === id);
     if (!target) return false;
+    cancelLongPress();
+    finishPoolDrag(true);
+    closeFan(false);
+    S.poolSel = null;
+    els.pool.classList.remove('is-drop-ready');
     if (!S.board || S.board.id !== id) {
       if (S.editing) finishEdit({ cancel: false });
       if (S.board) { try { await flushSave(); } catch (_) {} }
@@ -2455,6 +3007,11 @@
     if (wasCurrent && S.editing) finishEdit({ cancel: false });
     if (wasCurrent) S.board = null;
     deleteBoardRecord(target);
+    S.undo = [];
+    S.redo = [];
+    S.poolSel = null;
+    closeFan(false);
+    updateHistoryUI();
     try { await flushSave(); } catch (err) { console.warn('Кнопка: не удалось сохранить удаление доски', err); }
     if (wasCurrent) {
       if (!S.boards.length) {
@@ -2465,6 +3022,7 @@
       const next = S.boards.slice().sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0) || (b.createdAt || 0) - (a.createdAt || 0))[0];
       await loadBoard(next.id);
     }
+    refreshTagsDOM();
     if (S.shelfOpen) { renderShelf(); focusShelf(); }
     return true;
   }
@@ -2685,7 +3243,7 @@
         for (const m of rawMembers) {
           const blk = (m && typeof m === 'object') ? doc.blocks[String(m.blockId)] : null;
           if (!blk || typeof blk !== 'object') { skipped++; continue; }
-          const placed = Number.isFinite(Number(m.x)) && Number.isFinite(Number(m.y));
+          const placed = typeof m.x === 'number' && typeof m.y === 'number' && Number.isFinite(m.x) && Number.isFinite(m.y);
           const raw = Object.assign({}, blk);
           if (placed) { raw.x = m.x; raw.y = m.y; raw.w = m.w; raw.h = m.h; raw.rot = m.rot; }
           let it = null;
@@ -2709,6 +3267,7 @@
       try { await flushSave(); } catch (_) {}
       const nb = makeBoard(name);
       S.boards.push(nb);
+      S.dirtyBoards.add(nb.id);
       addItemsToBoard(nb, items);
       closeShelf(false);
       closeExportMenu(false);
@@ -2717,7 +3276,8 @@
         if (it.type === 'note') fitNoteHeight(it);
         else if (it.type === 'text') { fitTextHeight(it); const el = itemEl(it.id); if (el) setGeom(el, it); }
       }
-      scheduleSave();
+      if (S.dirtyAll || S.dirtyBoards.size || S.dirtyBlocks.size || S.deletedBlocks.size) scheduleSave();
+      else setStatus(S.idbFailed ? 'error' : 'saved');
       const n = items.length;
       if (skipped > 0 && n === 0) toast('Доска импортирована, но её предметы не удалось прочитать');
       else if (skipped > 0) toast('Доска импортирована: ' + pluralText(n, ['предмет', 'предмета', 'предметов']) + ', пропущено ' + skipped);
@@ -3143,6 +3703,40 @@
     ctx.restore();
   }
 
+  function drawCanvasTags(ctx, it, tok) {
+    const list = boardsOfBlock(it.id);
+    if (!list.length) return;
+    const ab = itemAABB(it);
+    const H = 20, PAD = 9, GAP = 5, MAXW = 150, PX = 10.5;
+    ctx.save();
+    cvFont(ctx, 650, PX, CV_UI);
+    cvTrack(ctx, 0);
+    ctx.textBaseline = 'middle'; ctx.textAlign = 'left';
+    const chips = list.map(board => {
+      const full = '# ' + boardName(board);
+      const maxText = MAXW - PAD * 2;
+      const text = ctx.measureText(full).width > maxText ? truncateCanvas(ctx, full, maxText) : full;
+      const tw = Math.ceil(ctx.measureText(text).width);
+      return { board, text, w: Math.min(MAXW, Math.max(H, tw + PAD * 2)) };
+    });
+    const total = chips.reduce((s, c) => s + c.w, 0) + GAP * Math.max(0, chips.length - 1);
+    let x = (ab.minX + ab.maxX) / 2 - total / 2;
+    const y = ab.maxY + 5;
+    for (const c of chips) {
+      const hue = boardHue(c.board.id);
+      const bg = tok.dark ? `hsl(${hue} 32% 24%)` : `hsl(${hue} 62% 90%)`;
+      const fg = tok.dark ? `hsl(${hue} 55% 86%)` : `hsl(${hue} 42% 28%)`;
+      const bd = tok.dark ? `hsl(${hue} 28% 38%)` : `hsl(${hue} 38% 74%)`;
+      cvFillRR(ctx, x, y + 1.5, c.w, H, 10, 'rgba(40,30,20,.2)');
+      cvFillRR(ctx, x, y, c.w, H, 10, bg);
+      cvStrokeRR(ctx, x + 0.5, y + 0.5, c.w - 1, H - 1, 9.5, bd, 1);
+      ctx.fillStyle = fg;
+      ctx.fillText(truncateCanvas(ctx, c.text, c.w - PAD * 2), x + PAD, y + H / 2 + 0.5);
+      x += c.w + GAP;
+    }
+    ctx.restore();
+  }
+
   function drawCanvasItem(ctx, it, tok, imgs) {
     const w = Math.max(1, it.w), h = Math.max(1, it.h);
     ctx.save();
@@ -3211,6 +3805,10 @@
         imgs.set(it.assetId, img);
       }
       for (const it of items) drawCanvasItem(ctx, it, tok, imgs);
+      for (const it of items) {
+        try { drawCanvasTags(ctx, it, tok); }
+        catch (err) { console.warn('Кнопка: теги не нарисованы при экспорте', err); }
+      }
     }
     return { canvas, w: cw, h: ch };
   }
@@ -3269,10 +3867,24 @@
     els.board.addEventListener('pointerup', onPointerUp);
     els.board.addEventListener('pointercancel', onPointerCancel);
     els.board.addEventListener('lostpointercapture', onPointerCancel);
+    els.board.addEventListener('click', onBoardTagClick);
+    els.board.addEventListener('contextmenu', onBoardContextMenu);
     els.board.addEventListener('wheel', onWheel, { passive: false });
     els.board.addEventListener('dragstart', onBoardDragStart);
     els.board.addEventListener('mousedown', e => { if (e.button === 1) e.preventDefault(); });
     els.board.addEventListener('auxclick', e => { if (e.button === 1) e.preventDefault(); });
+
+    // Пул доски, теги и веер
+    els.pool.addEventListener('pointerdown', onPoolPointerDown);
+    els.pool.addEventListener('click', onPoolClick);
+    els.pool.addEventListener('contextmenu', onPoolContextMenu);
+    els.poolList.addEventListener('keydown', onPoolKeyDown);
+    els.poolToggle.addEventListener('click', () => { S.poolOpen = !S.poolOpen; renderPool(); });
+    window.addEventListener('pointermove', onPoolPointerMove);
+    window.addEventListener('pointerup', onPoolPointerUp);
+    window.addEventListener('pointercancel', onPoolPointerCancel);
+    els.fan.addEventListener('click', onFanClick);
+    els.fan.addEventListener('contextmenu', e => { e.preventDefault(); closeFan(true); });
 
     // История
     els.undoBtn.addEventListener('click', () => { endNudgeBurst(); doUndo(); });
